@@ -1,0 +1,69 @@
+# CallBackSurvey-backend local commands (ADR-015: local execution only).
+# The project environment is always .venv; an unrelated active VIRTUAL_ENV is ignored.
+SHELL := /bin/bash
+UV := env -u VIRTUAL_ENV uv
+RUN := $(UV) run
+
+.PHONY: setup db-check migrate migrate-test seed issuer run test test-unit test-integration \
+        test-contract test-process lint format typecheck security deps-allowlist check e2e-backend
+
+setup:            ## install locked dependencies (Python 3.12)
+	$(UV) sync --frozen
+
+db-check:         ## read-only: show current_database() and server version for dev and test
+	$(RUN) callbacksurvey db check
+
+migrate:          ## apply migrations to the development database (callbacksurvey)
+	$(RUN) alembic upgrade head
+
+migrate-test:     ## apply migrations to the validated callbacksurvey_test database
+	APP_ENV=test $(RUN) alembic upgrade head
+
+seed:             ## load synthetic seed data (local/test only)
+	$(RUN) callbacksurvey seed synthetic
+
+issuer:           ## start the synthetic OIDC issuer on 127.0.0.1:8090 (local/test only)
+	$(RUN) python -m tools.synthetic_issuer
+
+run:              ## start the API on 127.0.0.1:8000
+	$(RUN) callbacksurvey serve
+
+test:             ## all backend tests
+	$(RUN) pytest
+
+test-unit:
+	$(RUN) pytest tests/unit
+
+test-integration:
+	$(RUN) pytest tests/integration
+
+test-contract:
+	$(RUN) pytest tests/contract
+
+test-process:
+	$(RUN) pytest tests/process
+
+lint:
+	$(RUN) ruff check .
+	$(RUN) ruff format --check .
+
+format:
+	$(RUN) ruff format .
+	$(RUN) ruff check --fix .
+
+typecheck:
+	$(RUN) mypy
+
+deps-allowlist:   ## fail if forbidden packages (AI, telephony, Redis/TaskIQ) are installed
+	$(RUN) python scripts/check_dependencies.py
+
+security: deps-allowlist
+	$(RUN) detect-secrets-hook --baseline .secrets.baseline $$(git ls-files -co --exclude-standard)
+	mkdir -p .local && $(UV) export --frozen --no-emit-project --all-groups --format requirements-txt > .local/requirements-audit.txt
+	$(RUN) pip-audit --strict --no-deps --disable-pip --progress-spinner off -r .local/requirements-audit.txt
+	$(RUN) ruff check --select S .
+
+check: lint typecheck security test   ## full local quality gate
+
+e2e-backend:      ## prepare callbacksurvey_test for Playwright (guarded migrate, cleanup, seed)
+	APP_ENV=test $(RUN) callbacksurvey test-db prepare-e2e

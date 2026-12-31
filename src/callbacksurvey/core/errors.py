@@ -1,0 +1,148 @@
+"""Problem+json error model (FR-SEC-006, AC-F001-018).
+
+Problem bodies never contain stack traces, SQL, file paths, hostnames or submitted values.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from callbacksurvey.core.correlation import current_correlation_id
+from callbacksurvey.core.logging import get_logger
+
+PROBLEM_MEDIA_TYPE = "application/problem+json"
+
+TITLES: dict[str, str] = {
+    "AUTH_REQUIRED": "Authentication required",
+    "PERMISSION_DENIED": "Permission denied",
+    "CREDENTIAL_TYPE_NOT_PERMITTED": "Credential type not permitted",
+    "SELF_ASSIGNMENT_FORBIDDEN": "Self-assignment forbidden",
+    "NOT_FOUND": "Not found",
+    "METHOD_NOT_ALLOWED": "Method not allowed",
+    "MALFORMED_REQUEST": "Malformed request",
+    "UNSUPPORTED_MEDIA_TYPE": "Unsupported media type",
+    "VALIDATION_FAILED": "Validation failed",
+    "CONFLICT": "Conflict",
+    "VERSION_CONFLICT": "Version conflict",
+    "SOD_CONFLICT": "Separation-of-duties conflict",
+    "DUPLICATE_ASSIGNMENT": "Duplicate assignment",
+    "ALREADY_REVOKED": "Already revoked",
+    "RATE_LIMITED": "Rate limited",
+    "DEPENDENCY_UNAVAILABLE": "Dependency unavailable",
+    "INTERNAL_ERROR": "Internal error",
+}
+
+
+class ProblemError(Exception):
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        detail: str | None = None,
+        errors: list[dict[str, str]] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(code)
+        if code not in TITLES:
+            raise ValueError(f"unknown problem code {code}")
+        self.status = status
+        self.code = code
+        self.detail = detail
+        self.errors = errors
+        self.headers = headers or {}
+
+
+def problem_body(
+    status: int, code: str, detail: str | None = None, errors: list[dict[str, str]] | None = None
+) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "type": f"urn:callbacksurvey:problem:{code.lower()}",
+        "title": TITLES[code],
+        "status": status,
+        "code": code,
+        "correlation_id": current_correlation_id(),
+    }
+    if detail:
+        body["detail"] = detail
+    if errors is not None:
+        body["errors"] = errors[:100]
+    return body
+
+
+def problem_response(
+    status: int,
+    code: str,
+    detail: str | None = None,
+    errors: list[dict[str, str]] | None = None,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    return JSONResponse(
+        problem_body(status, code, detail, errors),
+        status_code=status,
+        media_type=PROBLEM_MEDIA_TYPE,
+        headers=headers,
+    )
+
+
+def _pointer(loc: tuple[Any, ...]) -> str:
+    parts = [str(p) for p in loc]
+    if parts and parts[0] in {"body", "query", "path", "header"}:
+        source, rest = parts[0], parts[1:]
+        prefix = "" if source == "body" else f"/{source}"
+        return prefix + "".join("/" + p.replace("~", "~0").replace("/", "~1") for p in rest) or "/"
+    return "/" + "/".join(parts)
+
+
+def _validation_handler(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, RequestValidationError):
+        return problem_response(500, "INTERNAL_ERROR")
+    errs = exc.errors()
+    if any(e.get("type") == "json_invalid" for e in errs):
+        return problem_response(400, "MALFORMED_REQUEST")
+    items = [
+        {"pointer": _pointer(tuple(e.get("loc", ()))), "code": str(e.get("type"))} for e in errs
+    ]
+    return problem_response(422, "VALIDATION_FAILED", errors=items)
+
+
+def _problem_handler(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, ProblemError):
+        return problem_response(500, "INTERNAL_ERROR")
+    return problem_response(exc.status, exc.code, exc.detail, exc.errors, exc.headers)
+
+
+def _http_handler(_: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, StarletteHTTPException):
+        return problem_response(500, "INTERNAL_ERROR")
+    if exc.status_code == 404:
+        return problem_response(404, "NOT_FOUND")
+    if exc.status_code == 405:
+        # Standard method-not-allowed semantics (RFC 9110 §15.5.6), including Allow.
+        allow = (exc.headers or {}).get("Allow") or (exc.headers or {}).get("allow")
+        return problem_response(
+            405, "METHOD_NOT_ALLOWED", headers={"Allow": allow} if allow else None
+        )
+    if exc.status_code == 415:
+        return problem_response(415, "UNSUPPORTED_MEDIA_TYPE")
+    if exc.status_code == 401:
+        return problem_response(401, "AUTH_REQUIRED")
+    if exc.status_code == 403:
+        return problem_response(403, "PERMISSION_DENIED")
+    return problem_response(500, "INTERNAL_ERROR")
+
+
+def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+    get_logger("callbacksurvey.errors").error("unhandled_exception", error_type=type(exc).__name__)
+    return problem_response(500, "INTERNAL_ERROR")
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(RequestValidationError, _validation_handler)
+    app.add_exception_handler(ProblemError, _problem_handler)
+    app.add_exception_handler(StarletteHTTPException, _http_handler)
+    app.add_exception_handler(Exception, _unhandled)
