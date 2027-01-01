@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from callbacksurvey.core.clock import Clock
 
 
@@ -19,7 +21,9 @@ class RateLimiter:
             start, count = window, 0
         if count >= self.per_minute:
             self._windows[key] = (start, count)
-            return max(1, int((window + 1) * 60 - now))
+            # Rounded up: a caller who waits exactly this long is in the next window. Rounding
+            # down told people to try again up to a second early, and they were refused again.
+            return max(1, math.ceil((window + 1) * 60 - now))
         self._windows[key] = (start, count + 1)
         if len(self._windows) > 10_000:
             self._windows = {k: v for k, v in self._windows.items() if v[0] == window}

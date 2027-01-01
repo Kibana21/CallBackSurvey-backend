@@ -450,6 +450,48 @@ async def _survey_codes(
     )
 
 
+async def _survey_display(
+    session: AsyncSession, loc: Located
+) -> tuple[frozenset[str], dict[str, str]]:
+    """(codes whose live version is on hold, title of every survey of the market in use).
+
+    For display beside the checks and in pick-lists only: neither decides whether a rule set is
+    valid. A survey whose every version was discarded or returned is left out."""
+    where = (
+        Survey.organisation_id == loc.program.organisation_id,
+        Survey.market_code == loc.program.market_code,
+    )
+    titles = {
+        str(code): str(title)
+        for code, title in await session.execute(
+            select(Survey.survey_code, Survey.title)
+            .join(SurveyVersion, SurveyVersion.survey_id == Survey.id)
+            .where(
+                *where,
+                SurveyVersion.state.in_(("DRAFT", "PENDING_APPROVAL", "APPROVED", "ACTIVE")),
+            )
+            .distinct()
+        )
+    }
+    held = frozenset(
+        str(code)
+        for (code,) in await session.execute(
+            select(Survey.survey_code)
+            .join(SurveyVersion, SurveyVersion.survey_id == Survey.id)
+            .join(
+                ConfigurationVersionHold,
+                ConfigurationVersionHold.survey_version_id == SurveyVersion.id,
+            )
+            .where(
+                *where,
+                SurveyVersion.state == "ACTIVE",
+                ConfigurationVersionHold.released_at.is_(None),
+            )
+        )
+    )
+    return held, titles
+
+
 async def _incompatible_surveys(session: AsyncSession, loc: Located) -> dict[str, str]:
     """Live executable surveys of the market that do not fit this rule set's program version:
     survey code -> the first customer field the program does not provide as needed (ASN-005)."""
@@ -481,8 +523,11 @@ async def rule_set_input(ctx: Context, loc: Located) -> lint.RuleSetInput:
     v = loc.version
     assert isinstance(v, AssignmentRuleVersion)  # noqa: S101
     executable, placeholders = await _survey_codes(ctx.session, loc)
+    held, titles = await _survey_display(ctx.session, loc)
     pv = loc.program_version
     return lint.RuleSetInput(
+        held_survey_codes=held,
+        survey_titles=titles,
         rule_document=v.rule_document,
         rule_schema_version=v.rule_schema_version,
         executable_survey_codes=executable,
@@ -564,6 +609,8 @@ def full_report(
 async def validate(ctx: Context, loc: Located) -> dict[str, Any]:
     report = full_report(loc, await findings(ctx, loc), ctx.now)
     report["scenario_results"] = await scenario_results(ctx, loc)
+    if loc.artefact_type == RULE_SET:
+        report["survey_options"] = lint.survey_options(await rule_set_input(ctx, loc))
     return report
 
 
@@ -1274,6 +1321,23 @@ async def _supersede(ctx: Context, m: Located) -> None:
     )
 
 
+async def _unreviewed_unavailable_surveys(
+    ctx: Context, loc: Located, now: list[lint.Finding]
+) -> list[str]:
+    """A selectable survey that is not live may go live with a rule set only as a deliberate,
+    reviewed choice: the maker acknowledged `ASN-015` for it and the checker saw it in the
+    release evidence. One that stopped being live after the review (withdrawn, retired) was
+    never reviewed in that state, so publishing is refused rather than accepted silently."""
+    review = await latest_review(ctx.session, loc.artefact_type, loc.version.id)
+    report = (review.evidence or {}).get("validation_report", {}) if review is not None else {}
+    reviewed = {
+        (str(f.get("code")), str(f.get("pointer")))
+        for f in report.get("findings", [])
+        if f.get("acknowledged")
+    }
+    return sorted({f.code for f in now if f.code == "ASN-015" and f.ref not in reviewed})
+
+
 async def publish(
     ctx: Context, artefact_type: str, version_id: uuid.UUID, expected_row_version: int
 ) -> Located:
@@ -1294,7 +1358,10 @@ async def publish(
             # Frozen content was validated at submit; what can change since is its environment.
             blocking += await HOOKS[m.artefact_type].publish_blockers(ctx, m)
         else:
-            blocking += sorted({f.code for f in await findings(ctx, m) if f.severity == "E"})
+            now = await findings(ctx, m)
+            blocking += sorted({f.code for f in now if f.severity == "E"})
+            if m.artefact_type == RULE_SET:
+                blocking += await _unreviewed_unavailable_surveys(ctx, m, now)
     if blocking:
         raise conflict("PUBLISH_BLOCKED", detail=" ".join(sorted(set(blocking))))
     for i, m in enumerate(members):

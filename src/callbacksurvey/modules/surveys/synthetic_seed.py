@@ -26,10 +26,14 @@ are pinned to.
 
 **Survey selection set (Milestone 3).** Calculated fields and a changed customer-field schema
 are published as a new program version; the selection rules and their test scenarios as a new
-rule-set version of the live program version. A draft someone else left in the way is never
-removed silently: the loader stops and says so, unless it is told to set such drafts aside, in
-which case it uses the ordinary Discard command (the draft stays in the history as a discarded
-version and can be used as the starting point of a new draft).
+rule-set version of the live program version.
+
+**Configuration a person authored is never touched (owner rule, Milestone 3 closure).** A draft,
+a submission or an approved version in the way of a fixture stops that fixture: the loader
+reports the conflict and changes nothing. Setting such versions aside (with the ordinary Discard,
+Cancel submission and Retire commands, never by editing rows) is possible only in the isolated
+test schema, where automated tests own all the data; in the development schema it needs the
+owner's separate, explicit approval and is not offered by any command.
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ from sqlalchemy import select
 
 from callbacksurvey.core.config import Settings
 from callbacksurvey.core.db import Database
+from callbacksurvey.core.dbtarget import require_test_target
 from callbacksurvey.modules.audit.writer import AuditWriter
 from callbacksurvey.modules.configuration import lifecycle
 from callbacksurvey.modules.configuration.lifecycle import (
@@ -183,8 +188,9 @@ class _Loader:
             if v.state == "DRAFT":
                 if not self.replace_drafts:
                     raise SeedRefusedError(
-                        f"{what} has a draft in progress; publish or discard it, or run the seed "
-                        "with --replace-drafts to set it aside through the ordinary Discard command"
+                        f"conflict: {what} has a draft in progress (version {v.version_no}). "
+                        "The fixture was not loaded and the draft was not changed. Publish or "
+                        "discard the draft yourself, then run the seed again"
                     )
                 async with self.db.unit_of_work() as s:
                     await lifecycle.discard(
@@ -423,6 +429,10 @@ async def seed_cp03(
         raise SeedRefusedError(
             "synthetic fixtures are permitted only when APP_ENV is local or test"
         )
+    if replace_drafts or clear_candidates:
+        # Only automated tests, which own every row of the isolated test schema, may set
+        # existing versions aside. Raises for any other destination.
+        require_test_target(db.target)
     manifest = manifest or load_manifest()
     run = _Loader(db, settings, org, str(manifest["market_code"]), replace_drafts, clear_candidates)
 

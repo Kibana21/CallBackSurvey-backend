@@ -69,6 +69,13 @@ It does **not** define requirements. CallBackSurvey is not a CRM, policy adminis
 - Every schema change is an Alembic migration that is reviewed. Never edit an applied migration. `downgrade` is allowed only on the validated test database; development is forward-only. `alembic check` must report no drift.
 - Audit tables are protected by immutability triggers. Never add update or delete paths for audit rows, and never disable triggers outside the guarded test cleanup or tamper tests. The shared credential *can* bypass the triggers: this is an acknowledged development limitation (ADR-016), not a permission.
 
+## 7a. Synthetic fixtures and existing development data (owner rule, 1 Jan 2027, CP-03 Milestone 3 closure)
+- A synthetic fixture loader must **never replace, discard, retire or overwrite** a draft or any other configuration a person authored without the owner's separate, explicit approval. `callbacksurvey seed synthetic` has no option that does so.
+- If existing development data conflicts with installing a fixture, **report the conflict and stop that operation**. Do not work around it.
+- Automated fixture setup, load tests and anything that needs existing versions set aside use the isolated test schema (`callbacksurvey_test`) only. `seed_cp03(..., replace_drafts=True | clear_candidates=True)` raises on any other destination.
+- Existing cases, snapshots, assignment decisions and history are preserved. Never edit database records directly to get round a lifecycle operation; corrections to published fixtures are new versions through create, save, submit, approve and publish.
+- The development insurance program's archived version 3 (a draft with a spouse-name field, set aside on 1 Jan 2027) is kept with its content and history. Do not restore it or replace another version with it unless the owner asks.
+
 ## 8. Testing expectations
 - Tests map to acceptance criteria. Every test module docstring names the AC/TC IDs it covers (e.g. `"""Covers AC-F001-007 / TC-F001-007."""`).
 - Layers:

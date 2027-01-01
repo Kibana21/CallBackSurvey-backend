@@ -138,6 +138,25 @@ def test_rate_limiter_window_and_retry_after() -> None:
     assert rl.check("k") is None
 
 
+@pytest.mark.parametrize("into_the_minute", [0.0, 0.4, 18.38, 41.62, 59.0, 59.61, 59.999])
+def test_the_wait_given_is_never_shorter_than_needed(into_the_minute: float) -> None:
+    """AC-F001-020 / AC-F004-098: a caller who waits exactly the number of seconds the service
+    gave is allowed again. (Found in Milestone 4: the wait was rounded down, so a person who
+    pressed "Try again" when the countdown ended could be up to a second early and was refused
+    a second time.)"""
+    clock = FakeClock()
+    clock.advance(into_the_minute)
+    rl = RateLimiter(3, clock)
+    assert all(rl.check("k") is None for _ in range(3))
+    wait = rl.check("k")
+    assert wait is not None
+    assert 1 <= wait <= 60
+    assert wait >= 60 - into_the_minute  # never shorter than what is left of the minute
+    assert wait < 60 - into_the_minute + 1  # and never a whole second longer
+    clock.advance(wait)
+    assert rl.check("k") is None
+
+
 def test_cursor_round_trip_and_rejection() -> None:
     assert decode_cursor(encode_cursor({"s": 5}), ("s",)) == {"s": 5}
     for bad in ("not-base64!!", encode_cursor({"x": 1})):

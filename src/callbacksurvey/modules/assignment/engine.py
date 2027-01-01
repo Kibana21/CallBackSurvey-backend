@@ -370,8 +370,47 @@ def actual_of(trace: Trace) -> dict[str, Any]:
     }
 
 
-def scenario_passes(expected: Mapping[str, Any], actual: Mapping[str, Any]) -> bool:
-    return all(
-        expected.get(k) == actual.get(k)
-        for k in ("outcome", "survey_code", "pending_reason", "rule_id")
-    )
+def logical_of(trace: Trace) -> dict[str, Any]:
+    """What the rules themselves select, before asking whether that survey can be used now.
+
+    A survey that is not live yet, is a placeholder or is on hold is still the survey the rules
+    select; whether a case would actually receive it is a separate, operational question
+    (`actual_of`). The two are reported side by side and never merged."""
+    o = trace.outcome
+    actual = actual_of(trace)
+    if o["kind"] == PENDING and o["step"] == "TARGET_CHECK" and o["survey_code"]:
+        return {
+            **actual,
+            "outcome": ASSIGNED,
+            "survey_code": o["survey_code"],
+            "pending_reason": None,
+        }
+    return actual
+
+
+def scenario_passes(
+    expected: Mapping[str, Any], actual: Mapping[str, Any], logical: Mapping[str, Any] | None = None
+) -> bool:
+    """Does a saved expectation hold? The expectation is the author's own statement and is never
+    rewritten from a result.
+
+    - "This survey": compared with the survey the rules select (`logical`), whatever its
+      operational state. The deciding rule is compared only when the author stated one
+      (`rule_id` present; null means "no rule: Otherwise or an explicit request").
+    - "The case waits": compared with the resulting outcome; the reason is compared only when
+      the author stated one.
+    - "The request is refused": the outcome alone."""
+    logical = logical if logical is not None else actual
+    kind = expected.get("outcome")
+    if kind == ASSIGNED:
+        if logical.get("outcome") != ASSIGNED:
+            return False
+        if expected.get("survey_code") != logical.get("survey_code"):
+            return False
+        return "rule_id" not in expected or expected.get("rule_id") == logical.get("rule_id")
+    if kind == PENDING:
+        if actual.get("outcome") != PENDING:
+            return False
+        reason = expected.get("pending_reason")
+        return reason is None or reason == actual.get("pending_reason")
+    return kind == REQUEST_REJECTED and actual.get("outcome") == REQUEST_REJECTED

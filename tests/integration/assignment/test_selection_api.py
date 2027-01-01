@@ -401,7 +401,8 @@ async def test_simulator_explains_with_the_same_engine_and_stores_nothing(
     assert result["trigger"] == "SIMULATION"
     assert result["would_remain_pending"] is False
     assert result["outcome"]["survey_code"] == "PSV_ILP_NFTF"
-    assert result["outcome"]["survey_version_no"] == 1
+    live_survey = await m2.by_code(api, "survey", "PSV_ILP_NFTF")
+    assert result["outcome"]["survey_version_no"] == live_survey["active_version"]["version_no"]
     assert [f["value"] for f in result["derived_facts"]] == ["HIGH"]
     rules = {rule["rule_id"]: rule for rule in result["rules"]}
     assert not any(rule["result"] == "NOT_EVALUATED" for rule in result["rules"])

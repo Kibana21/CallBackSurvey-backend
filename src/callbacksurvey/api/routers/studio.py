@@ -496,6 +496,7 @@ async def preview_survey(
             variables=body.sample_variables,
             sample_answers=body.sample_answers,
             identity_gate=body.identity_gate,
+            identity_failed_attempts=body.identity_failed_attempts,
             customer_event=body.customer_event,
             customer_event_at=body.customer_event_at,
         )

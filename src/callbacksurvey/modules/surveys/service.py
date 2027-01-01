@@ -944,6 +944,7 @@ async def survey_preview(
     variables: dict[str, Any],
     sample_answers: dict[str, Any],
     identity_gate: str | None,
+    identity_failed_attempts: int = 0,
     customer_event: str | None = None,
     customer_event_at: str | None = None,
 ) -> dict[str, Any]:
@@ -980,6 +981,7 @@ async def survey_preview(
         variables=variables,
         sample_answers=sample_answers,
         identity_gate=identity_gate,
+        identity_failed_attempts=identity_failed_attempts,
         language=language,
         customer_event=customer_event,
         customer_event_at=customer_event_at,

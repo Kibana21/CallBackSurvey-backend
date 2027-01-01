@@ -5,7 +5,7 @@ UV := env -u VIRTUAL_ENV uv
 RUN := $(UV) run
 
 .PHONY: setup db-check migrate migrate-test seed issuer run test test-unit test-integration \
-        test-contract test-process lint format typecheck security deps-allowlist check e2e-backend perf-intake
+        test-contract test-process lint format typecheck security deps-allowlist check e2e-backend perf-intake perf-cp03
 
 setup:            ## install locked dependencies (Python 3.12)
 	$(UV) sync --frozen
@@ -70,3 +70,6 @@ e2e-backend:      ## prepare callbacksurvey_test for Playwright (guarded migrate
 
 perf-intake:      ## AC-F002-019: local intake/read latency on callbacksurvey_test (report: .local/perf-intake.json)
 	APP_ENV=test $(RUN) python scripts/perf_intake.py
+
+perf-cp03:        ## AC-F004-052, AC-F005-029: validation, rule evaluation and intake latency on callbacksurvey_test (report: .local/perf-cp03.json)
+	APP_ENV=test $(RUN) python scripts/perf_cp03.py

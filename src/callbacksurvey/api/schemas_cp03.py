@@ -192,6 +192,7 @@ class ValidationReport(Strict):
     findings: list[dict[str, Any]]
     path_summary: dict[str, Any] | None
     scenario_results: list[dict[str, Any]]
+    survey_options: list[dict[str, Any]] | None = None
 
 
 class LifecycleEvent(Strict):
@@ -315,6 +316,7 @@ class SurveyPreviewRequest(Strict):
     sample_variables: dict[str, Any]
     sample_answers: Annotated[dict[str, Any], Field(max_length=500)]
     identity_gate: Literal["PASSED", "FAILED"] | None = None
+    identity_failed_attempts: Annotated[int, Field(ge=0, le=3)] = 0
     customer_event: (
         Literal[
             "NOT_AVAILABLE",

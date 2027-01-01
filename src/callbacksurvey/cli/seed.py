@@ -21,13 +21,13 @@ app = typer.Typer(no_args_is_help=True, add_completion=False)
 
 
 @app.command("synthetic")
-def synthetic(
-    replace_drafts: bool = typer.Option(
-        False,
-        "--replace-drafts",
-        help="Set aside a draft that blocks a fixture, using the ordinary Discard command.",
-    ),
-) -> None:
+def synthetic() -> None:
+    """Load the synthetic fixtures into the development schema.
+
+    Owner rule (CP-03 Milestone 3 closure): a fixture never replaces, discards, retires or
+    overwrites a draft or other configuration a person authored. Where existing data is in the
+    way, this command reports the conflict and stops that operation; there is no option to
+    override it here. Automated fixture setup uses the isolated test schema."""
     from callbacksurvey.cli.__main__ import _settings_or_exit
 
     settings = _settings_or_exit()
@@ -45,7 +45,7 @@ def synthetic(
         return (
             n,
             cp02,
-            await seed_cp03(db, settings, org, selection=True, replace_drafts=replace_drafts),
+            await seed_cp03(db, settings, org, selection=True),
         )
 
     try:

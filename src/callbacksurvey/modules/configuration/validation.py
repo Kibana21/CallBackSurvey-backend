@@ -373,6 +373,10 @@ class RuleSetInput:
     test_scenarios: Any = ()
     program_test_only: bool = True
     not_test_only_survey_codes: frozenset[str] = frozenset()
+    # Shown beside results and never used to judge a test example (a hold is an operational
+    # state, not a property of the rules).
+    held_survey_codes: frozenset[str] = frozenset()
+    survey_titles: dict[str, str] = field(default_factory=dict)
 
 
 def _survey_findings(data: RuleSetInput, allowed: list[str]) -> list[Finding]:
@@ -421,6 +425,43 @@ def scenario_targets(data: RuleSetInput) -> Any:
     return target
 
 
+_SURVEY_CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+
+
+def survey_status(data: RuleSetInput, code: str) -> str:
+    """Whether a survey can be given to a case of this program right now."""
+    if code in data.incompatible:
+        return "INCOMPATIBLE"
+    if code in data.placeholder_survey_codes:
+        return "PLACEHOLDER"
+    if code not in data.executable_survey_codes:
+        return "NOT_LIVE"
+    return "ON_HOLD" if code in data.held_survey_codes else "AVAILABLE"
+
+
+def survey_options(data: RuleSetInput) -> list[dict[str, Any]]:
+    """The surveys of the market as this program's survey selection may use them.
+
+    `fits` is false only for a live survey whose needs the program does not meet (ASN-005). A
+    survey that is not live yet is listed with its status: selecting it is a deliberate choice
+    that is reported (ASN-015), never a silent one."""
+    document = data.rule_document if isinstance(data.rule_document, dict) else {}
+    listed = document.get("allowed_survey_codes", [])
+    configured = {str(c) for c in (listed if isinstance(listed, list) else [])}
+    # A malformed code is reported by ASN-001; it is not something that can be offered.
+    codes = sorted(c for c in set(data.survey_titles) | configured if _SURVEY_CODE.match(c))
+    return [
+        {
+            "survey_code": code,
+            "title": data.survey_titles.get(code),
+            "status": survey_status(data, code),
+            "fits": code not in data.incompatible,
+            "configured": code in configured,
+        }
+        for code in codes
+    ]
+
+
 def run_scenarios(data: RuleSetInput) -> list[dict[str, Any]]:
     """Each saved test scenario with its expected and actual result, evaluated by the same
     engine intake uses. `invalid` marks a scenario whose customer record does not fit the
@@ -455,6 +496,8 @@ def run_scenarios(data: RuleSetInput) -> list[dict[str, Any]]:
                 "rule_id": None,
             },
             "matched_rule_id": None,
+            "logical": None,
+            "survey_status": None,
             "invalid": False,
             "trace": None,
         }
@@ -475,10 +518,17 @@ def run_scenarios(data: RuleSetInput) -> list[dict[str, Any]]:
             simulate=True,
         )
         actual = selection.actual_of(trace)
+        logical = selection.logical_of(trace)
         entry.update(
             actual=actual,
             matched_rule_id=actual["rule_id"],
-            passed=selection.scenario_passes(expected, actual),
+            logical=logical,
+            survey_status=(
+                survey_status(data, str(logical["survey_code"]))
+                if logical["outcome"] == "ASSIGNED"
+                else None
+            ),
+            passed=selection.scenario_passes(expected, actual, logical),
             trace=trace,
         )
         out.append(entry)
@@ -486,7 +536,16 @@ def run_scenarios(data: RuleSetInput) -> list[dict[str, Any]]:
 
 
 def public_scenario_results(results: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    keys = ("scenario_id", "name", "passed", "expected", "actual", "matched_rule_id")
+    keys = (
+        "scenario_id",
+        "name",
+        "passed",
+        "expected",
+        "actual",
+        "matched_rule_id",
+        "logical",
+        "survey_status",
+    )
     return [{k: r[k] for k in keys} for r in results]
 
 
@@ -628,7 +687,9 @@ def _scenario_findings(
         # its "otherwise" outcome, so required coverage starts with the first rule.
         return out
     traces = [r["trace"] for r in results if r["trace"] is not None]
-    decided = {r["actual"]["rule_id"] for r in results if not r["invalid"]}
+    # Coverage is about the rules: a rule is covered when an example reaches it, whether or not
+    # the survey it selects can be used at this moment.
+    decided = {r["logical"]["rule_id"] for r in results if r["logical"] is not None}
     for i in order:
         if rules[i]["rule_id"] not in decided:
             out.append(_e("ASN-014", doc, "", missing="rule", rule_id=rules[i]["rule_id"]))

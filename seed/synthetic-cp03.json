@@ -1,5 +1,5 @@
 {
-  "$comment": "SYNTHETIC local/test fixture set for CP-03 (F004 acceptance criteria, common preconditions). Documents are read from the specs repository (CALLBACKSURVEY_SPECS_PATH) and loaded through the authoring and lifecycle services: created, saved, submitted, approved and published like any other version, by two synthetic fixture actors. Nothing here is real customer configuration and nothing is inserted by migration. A fixture with a `revision` above 1 whose content has changed since it was first loaded is published again as a new version through the same lifecycle (never by editing a published version); pins in survey fixtures follow the live version of what they pin. The `selection` set (Milestone 3) adds calculated fields, survey selection rules with their test scenarios, and the modules and surveys they select.",
+  "$comment": "SYNTHETIC local/test fixture set for CP-03 (F004 acceptance criteria, common preconditions). Documents are read from the specs repository (CALLBACKSURVEY_SPECS_PATH) and loaded through the authoring and lifecycle services: created, saved, submitted, approved and published like any other version, by two synthetic fixture actors. Nothing here is real customer configuration and nothing is inserted by migration. A fixture with a `revision` above 1 whose content has changed since it was first loaded is published again as a new version through the same lifecycle (never by editing a published version); pins in survey fixtures follow the live version of what they pin. The `selection` set (Milestone 3) adds calculated fields, survey selection rules with their test scenarios, and the modules and surveys they select. Milestone 4 corrections (owner direction, single-survey composition): in the selection set, PRODUCT_UNDERSTANDING is revised so that it does not repeat the investment-linked question, and every insurance survey variant carries each conditional section its customers may need; PSV_GENERAL and PSV_ILP_NFTF therefore have a selection-set document and a higher revision, and the other variants are published again pinning the revised module.",
   "market_code": "SG",
   "publish_seeded_approved_program_versions": [
     "POST_SALE_VERIFICATION"
@@ -111,6 +111,13 @@
     ],
     "modules": [
       {
+        "code": "PRODUCT_UNDERSTANDING",
+        "title": "Product understanding (synthetic)",
+        "file": "04-contracts/examples/cp03/module.PRODUCT_UNDERSTANDING.v2.json",
+        "program": "POST_SALE_VERIFICATION",
+        "revision": 2
+      },
+      {
         "code": "ILP_UNDERSTANDING",
         "title": "Investment-linked plan questions (synthetic)",
         "file": "04-contracts/examples/cp03/module.ILP_UNDERSTANDING.v1.json",
@@ -131,16 +138,32 @@
     ],
     "surveys": [
       {
+        "code": "PSV_GENERAL",
+        "title": "Post-sale verification — general (synthetic)",
+        "file": "04-contracts/examples/cp03/survey.PSV_GENERAL.selection.json",
+        "program": "POST_SALE_VERIFICATION",
+        "revision": 3
+      },
+      {
+        "code": "PSV_ILP_NFTF",
+        "title": "Post-sale verification — remote sale (synthetic)",
+        "file": "04-contracts/examples/cp03/survey.PSV_ILP_NFTF.selection.json",
+        "program": "POST_SALE_VERIFICATION",
+        "revision": 3
+      },
+      {
         "code": "PSV_ENHANCED",
         "title": "Post-sale verification — enhanced (synthetic)",
         "file": "04-contracts/examples/cp03/survey.PSV_ENHANCED.draft.json",
-        "program": "POST_SALE_VERIFICATION"
+        "program": "POST_SALE_VERIFICATION",
+        "revision": 2
       },
       {
         "code": "PSV_DETAILED",
         "title": "Post-sale verification — detailed (synthetic)",
         "file": "04-contracts/examples/cp03/survey.PSV_DETAILED.draft.json",
-        "program": "POST_SALE_VERIFICATION"
+        "program": "POST_SALE_VERIFICATION",
+        "revision": 2
       },
       {
         "code": "SFU_PRIORITY",

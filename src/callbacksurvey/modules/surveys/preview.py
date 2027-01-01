@@ -175,6 +175,7 @@ def walk(
     language: str,
     customer_event: str | None = None,
     customer_event_at: str | None = None,
+    identity_failed_attempts: int = 0,
 ) -> Walk:
     out = Walk()
     registry: dict[str, FactType] = dict(program.registry)
@@ -313,6 +314,36 @@ def walk(
             continue
         steps = sec.steps
         keys = [str(s.get("key")) for s in steps]
+        if sec.kind == "IDENTITY" and identity_failed_attempts > 0:
+            # Verification attempts that do not succeed stay inside this one stage: the same
+            # questions are asked again, up to the limit the verification rule sets. Nothing
+            # else is repeated, and reaching the limit ends the conversation as the rule says.
+            gate = as_dict(sec.definition.get("gate"))
+            configured = gate.get("max_attempts")
+            limit = configured if isinstance(configured, int) else 1
+            for attempt in range(1, identity_failed_attempts + 1):
+                for step in steps:
+                    if step.get("type") == "STATEMENT":
+                        continue
+                    if holds(step.get("applicable_if"), sec) != engine.TRUE:
+                        continue
+                    node = step_id(sec, str(step.get("key")))
+                    say(
+                        node,
+                        stage,
+                        step.get("prompt"),
+                        section_alias=sec.alias or None,
+                        step_key=str(step.get("key")),
+                        step_type=step.get("type"),
+                        wording_mode=step.get("wording_mode"),
+                        route_taken=f"{node}>{node}:RETRY#{attempt}"[:200],
+                    )
+                if attempt >= limit:
+                    state["gate:identity"] = "FAILED"
+                    ended = str(gate.get("on_fail") or "END_UNVERIFIABLE")
+                    break
+            if ended is not None:
+                continue
         i = 0
         leave = False
         while i < len(steps) and ended is None and not leave:
