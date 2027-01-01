@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -18,9 +19,11 @@ from callbacksurvey.core.dbtarget import (
     assert_connected_to_target_async,
 )
 from callbacksurvey.main import create_app
+from callbacksurvey.modules.configuration.synthetic_seed import seed_cp02
 from callbacksurvey.modules.organisation.bootstrap import bootstrap_organisation
 from tests.support import testdb, tokens
 from tests.support.leakscan import AUDIT_SNAPSHOT_SQL, COLLECTOR, Tee
+from tests.support.settings import EPHEMERAL_HMAC, EPHEMERAL_KEK
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -143,7 +146,9 @@ def api_settings() -> Settings:
             "auth_issuer": tokens.ISSUER,
             "auth_audience": tokens.AUDIENCE,
             "auth_staff_clients": [tokens.STAFF_CLIENT],
-            "auth_machine_clients": {tokens.MACHINE_CLIENT: "SYNTH_SOURCE"},
+            "auth_machine_clients": None,  # retired (D-14); the developer's value is ignored
+            "context_kek": SecretStr(EPHEMERAL_KEK),
+            "dedupe_hmac_key": SecretStr(EPHEMERAL_HMAC),
             "auth_synthetic_enabled": True,
             "rate_limit_per_minute": 10_000,
         }
@@ -159,7 +164,9 @@ def clock() -> FakeClock:
 async def api(
     database: Database, api_settings: Settings, clock: FakeClock
 ) -> AsyncIterator[httpx.AsyncClient]:
-    await bootstrap_organisation(database, api_settings, "Synthetic organisation")
+    org = await bootstrap_organisation(database, api_settings, "Synthetic organisation")
+    # CP-02 synthetic configuration and sources (SYNTH_SOURCE is bound to tokens.MACHINE_CLIENT).
+    await seed_cp02(database, api_settings, org)
     app = create_app(
         api_settings, database=database, token_validator=tokens.validator(), clock=clock
     )

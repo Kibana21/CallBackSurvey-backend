@@ -1,0 +1,52 @@
+{
+  "$comment": "SYNTHETIC local/test seed for CP-02 (F002 spec 'Synthetic configuration and assignment'). Program input schemas are read from the specs repository (CALLBACKSURVEY_SPECS_PATH); nothing here is real customer configuration.",
+  "programs": [
+    {
+      "program_code": "POST_SALE_VERIFICATION",
+      "market_code": "SG",
+      "title": "Post-sale verification (synthetic)",
+      "versions": [
+        {
+          "version_no": 1,
+          "state": "ACTIVE",
+          "input_schema": "04-contracts/program-schemas/POST_SALE_VERIFICATION.v1.input.schema.json",
+          "test_only": true,
+          "manual_intake_allowed": true,
+          "rule": {"allowed_survey_codes": ["PSV_STANDARD"], "default_survey_code": "PSV_STANDARD"}
+        },
+        {
+          "version_no": 2,
+          "state": "APPROVED",
+          "input_schema": "04-contracts/program-schemas/POST_SALE_VERIFICATION.v2.input.schema.json",
+          "test_only": true,
+          "manual_intake_allowed": true,
+          "rule": {"allowed_survey_codes": ["PSV_STANDARD"], "default_survey_code": "PSV_STANDARD"}
+        }
+      ]
+    },
+    {
+      "program_code": "SERVICE_FOLLOW_UP",
+      "market_code": "SG",
+      "title": "Service follow-up (synthetic)",
+      "versions": [
+        {
+          "version_no": 1,
+          "state": "ACTIVE",
+          "input_schema": "04-contracts/program-schemas/SERVICE_FOLLOW_UP.v1.input.schema.json",
+          "test_only": true,
+          "manual_intake_allowed": true,
+          "rule": {"allowed_survey_codes": ["SFU_STANDARD"], "default_survey_code": null}
+        }
+      ]
+    }
+  ],
+  "surveys": [
+    {"survey_code": "PSV_STANDARD", "market_code": "SG", "version_no": 1, "state": "ACTIVE", "title": "Post-sale verification placeholder (non-executable)"}
+  ],
+  "sources": [
+    {"source_code": "SYNTH_SOURCE", "source_type": "API", "machine_client_id": "synthetic-source-client",
+     "grants": [["POST_SALE_VERIFICATION", "SG"], ["SERVICE_FOLLOW_UP", "SG"]]},
+    {"source_code": "SYNTH_MANUAL", "source_type": "MANUAL", "machine_client_id": null,
+     "grants": [["POST_SALE_VERIFICATION", "SG"], ["SERVICE_FOLLOW_UP", "SG"]]}
+  ]
+}

@@ -27,6 +27,24 @@ ACTIONS: dict[str, frozenset[str]] = {
         }
     ),
     "organisation.bootstrapped": frozenset({"organisation_code"}),
+    # CP-02 (audit-integrity.md §7 CP-02 additions). Ids and controlled codes only.
+    "source.registered": frozenset(
+        {"source_id", "source_code", "source_type", "reason_code", "program_grants"}
+    ),
+    "source.program_grants_changed": frozenset(
+        {"source_id", "source_code", "reason_code", "program_grants", "row_version"}
+    ),
+    "source.status_changed": frozenset(
+        {"source_id", "source_code", "reason_code", "active", "row_version"}
+    ),
+    "intake.request_accepted": frozenset(
+        {"request_id", "case_id", "program_code", "market_code", "initial_status", "channel"}
+    ),
+    "intake.request_replayed": frozenset({"request_id", "case_id", "channel"}),
+    "intake.request_conflict": frozenset({"request_id", "channel"}),
+    "case.cancelled": frozenset({"case_id", "reason_code", "row_version"}),
+    "case.cancel_requested": frozenset({"case_id", "reason_code", "row_version"}),
+    "case.context_viewed": frozenset({"case_id", "field_pointers"}),
 }
 ACTOR_TYPES = frozenset({"STAFF", "SOURCE", "SYSTEM", "ANONYMOUS"})
 OUTCOMES = frozenset({"SUCCEEDED", "DENIED", "FAILED"})

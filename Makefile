@@ -5,7 +5,7 @@ UV := env -u VIRTUAL_ENV uv
 RUN := $(UV) run
 
 .PHONY: setup db-check migrate migrate-test seed issuer run test test-unit test-integration \
-        test-contract test-process lint format typecheck security deps-allowlist check e2e-backend
+        test-contract test-process lint format typecheck security deps-allowlist check e2e-backend perf-intake
 
 setup:            ## install locked dependencies (Python 3.12)
 	$(UV) sync --frozen
@@ -25,7 +25,7 @@ seed:             ## load synthetic seed data (local/test only)
 issuer:           ## start the synthetic OIDC issuer on 127.0.0.1:8090 (local/test only)
 	$(RUN) python -m tools.synthetic_issuer
 
-run:              ## start the API on 127.0.0.1:8000
+run:              ## start the API on 127.0.0.1:8001 (API_PORT)
 	$(RUN) callbacksurvey serve
 
 test:             ## all backend tests
@@ -67,3 +67,6 @@ check: lint typecheck security test   ## full local quality gate
 
 e2e-backend:      ## prepare callbacksurvey_test for Playwright (guarded migrate, cleanup, seed)
 	APP_ENV=test $(RUN) callbacksurvey test-db prepare-e2e
+
+perf-intake:      ## AC-F002-019: local intake/read latency on callbacksurvey_test (report: .local/perf-intake.json)
+	APP_ENV=test $(RUN) python scripts/perf_intake.py

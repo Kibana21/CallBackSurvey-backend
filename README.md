@@ -22,7 +22,7 @@ make db-check       # read-only: confirms dev and test databases and server vers
 make migrate        # apply Alembic migrations to schema callbacksurvey
 make seed           # synthetic organisation, principals and role assignments (local only)
 make issuer         # synthetic OIDC issuer on http://127.0.0.1:8090 (local/test only)
-make run            # API on http://127.0.0.1:8000
+make run            # API on http://127.0.0.1:8001 (needs CONTEXT_KEK and DEDUPE_HMAC_KEY, see .env.example)
 make check          # full local quality gate: lint, format, types, security, migrations, tests
 ```
 

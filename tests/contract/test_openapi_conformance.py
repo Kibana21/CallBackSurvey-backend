@@ -19,11 +19,15 @@ pytestmark = pytest.mark.db
 
 
 def test_route_inventory_matches_contract() -> None:
+    """Implemented routes == CP-01 + CP-02 operations; later checkpoints stay unrouted."""
     app = create_app(make_settings())
     implemented = {(m.upper(), p) for p, item in app.openapi()["paths"].items() for m in item}
-    contract = {(m, p) for m, p, _ in specs.cp01_operations()}
+    contract = {(m, p) for m, p, _ in specs.operations("CP-01", "CP-02")}
     assert implemented == contract
-    for _m, _p, op in specs.cp01_operations():
+    later = {(m, p) for m, p, _ in specs.operations("CP-05", "CP-06", "CP-08")}
+    assert later
+    assert not (implemented & later)
+    for _m, _p, op in specs.operations("CP-01", "CP-02"):
         assert "x-permissions" in op
 
 
@@ -106,3 +110,103 @@ async def test_responses_validate_against_contract(
 def _matches(template: str, path: str) -> bool:
     t, p = template.strip("/").split("/"), path.strip("/").split("/")
     return len(t) == len(p) and all(a == b or a.startswith("{") for a, b in zip(t, p, strict=True))
+
+
+async def test_cp02_responses_validate_against_contract(
+    api: httpx.AsyncClient, database: Database
+) -> None:
+    """CP-02 contract gate (contract 0.3.0): every CP-02 operation's success and error responses
+    validate against the specs' response schemas (CP-01 in-house approach; no Schemathesis)."""
+    from tests.support import cp02
+
+    world = await cp02.cp02_world(api, database)
+    sup, ops, admin = cp02.staff("supervisor"), cp02.staff("ops"), cp02.staff("platform-admin")
+    src = cp02.source_a()
+    created = await api.post("/api/v1/callback-requests", headers=src, json=cp02.insurance())
+    cid = created.json()["case_id"]
+    pending = await api.post("/api/v1/callback-requests", headers=src, json=cp02.follow_up())
+    pid = pending.json()["case_id"]
+    sid = str(world["A"].id)
+    manual = cp02.follow_up("MAN-C-1") | {"source_code": "SYNTH_MANUAL"}
+    calls: list[tuple[str, str, dict[str, str] | None, Any]] = [
+        ("POST", "/api/v1/callback-requests", src, cp02.insurance()),  # 200 replay
+        (
+            "POST",
+            "/api/v1/callback-requests",
+            src,
+            cp02.insurance() | {"phone_number": "+6581111111"},
+        ),
+        ("POST", "/api/v1/callback-requests", src, {"bad": 1}),
+        ("POST", "/api/v1/callback-requests", None, cp02.insurance()),
+        ("POST", "/api/v1/callback-requests", sup, cp02.insurance()),
+        ("POST", "/api/v1/manual-callback-requests", ops, manual),
+        ("POST", "/api/v1/manual-callback-requests", ops, manual | {"source_code": "NOPE"}),
+        ("GET", "/api/v1/manual-intake/programs", ops, None),
+        ("GET", "/api/v1/callback-cases", sup, None),
+        ("GET", "/api/v1/callback-cases", admin, None),
+        ("GET", f"/api/v1/callback-cases/{cid}", sup, None),
+        ("GET", f"/api/v1/callback-cases/{pid}", sup, None),
+        ("GET", f"/api/v1/callback-cases/{cid}", src, None),
+        ("GET", "/api/v1/callback-cases/00000000-0000-4000-8000-000000000009", sup, None),
+        ("GET", f"/api/v1/callback-cases/{cid}/timeline", sup, None),
+        ("GET", f"/api/v1/callback-cases/{cid}/context", sup, None),
+        ("GET", f"/api/v1/callback-cases/{cid}/context", ops, None),
+        (
+            "POST",
+            f"/api/v1/callback-cases/{cid}/cancel",
+            ops,
+            {"reason_code": "OTHER", "expected_row_version": 0},
+        ),
+        (
+            "POST",
+            f"/api/v1/callback-cases/{cid}/cancel",
+            ops,
+            {"reason_code": "OTHER", "expected_row_version": 1},
+        ),
+        ("GET", "/api/v1/sources", admin, None),
+        ("GET", f"/api/v1/sources/{sid}", admin, None),
+        (
+            "POST",
+            "/api/v1/sources",
+            admin,
+            {
+                "source_code": "SYNTH_CONTRACT",
+                "source_type": "MANUAL",
+                "is_synthetic": True,
+                "identity_binding": None,
+                "program_grants": [],
+                "reason_code": "ONBOARDING",
+            },
+        ),
+        (
+            "POST",
+            f"/api/v1/sources/{sid}/program-grants",
+            admin,
+            {
+                "program_grants": [],
+                "reason_code": "CONFIGURATION_CHANGE",
+                "expected_row_version": 9,
+            },
+        ),
+        (
+            "POST",
+            f"/api/v1/sources/{sid}/status",
+            admin,
+            {"active": True, "reason_code": "ONBOARDING", "expected_row_version": 0},
+        ),
+    ]
+    ops_by_key = {(m, p): op for m, p, op in specs.operations("CP-02")}
+    seen: set[tuple[str, str]] = set()
+    for method, path, headers, body in calls:
+        r = await api.request(method, path, headers=headers, json=body)
+        template = next(p for (m, p) in ops_by_key if m == method and _matches(p, path))
+        seen.add((method, template))
+        schema = _schema_for(ops_by_key[(method, template)], r.status_code)
+        assert schema is not None, (method, path, r.status_code, r.text)
+        _validate(r.json(), schema)
+    assert seen == set(ops_by_key), set(ops_by_key) - seen
+    for name, status in (("02-insurance-submit.201.response.json", 201),):
+        _validate(
+            cp02.example(name),
+            _schema_for(ops_by_key[("POST", "/api/v1/callback-requests")], status) or {},
+        )

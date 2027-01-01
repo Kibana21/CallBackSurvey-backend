@@ -21,7 +21,7 @@ import jwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from jwt.algorithms import RSAAlgorithm
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -68,6 +68,36 @@ class IssuerSettings(BaseSettings):
 
 class RefusedEnvironmentError(RuntimeError):
     pass
+
+
+ISSUER_CSS = """
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+  background:#f5f7fa;color:#0f172a;font-size:14px;line-height:1.45}
+main{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:32px 16px;
+  border-top:3px solid #c8102e}
+.card{width:100%;max-width:680px;background:#fff;border:1px solid #e3e8ef;border-radius:14px;
+  box-shadow:0 1px 2px rgba(15,23,42,.04);padding:28px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px}
+.chip{margin-left:auto;font-size:11px;font-weight:600;letter-spacing:.06em;color:#92400e;
+  background:#fef3c7;border:1px solid #fcd34d;border-radius:999px;padding:3px 9px}
+h1{margin:22px 0 4px;font-size:20px;font-weight:600}
+.lead{margin:0 0 18px;color:#475569}
+ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px}
+@media (max-width:560px){ul{grid-template-columns:1fr}}
+button{width:100%;display:flex;align-items:center;gap:12px;text-align:left;min-height:58px;
+  padding:10px 14px;border:1px solid #e3e8ef;border-radius:10px;background:#fff;color:#0f172a;
+  font:inherit;cursor:pointer}
+button:hover{border-color:#c8102e;background:#fff5f7}
+button:focus-visible{outline:2px solid #c8102e;outline-offset:2px}
+.av{flex:none;width:32px;height:32px;border-radius:999px;background:#fde8ec;color:#a50e25;
+  display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700}
+.txt{display:flex;flex-direction:column;gap:2px;min-width:0}
+.nm{font-weight:600}
+.ds{font-size:12px;color:#64748b}
+"""
 
 
 def _load_key(key_dir: str) -> rsa.RSAPrivateKey:
@@ -169,6 +199,11 @@ def create_issuer_app(settings: IssuerSettings | None = None) -> FastAPI:
     def jwks() -> dict[str, Any]:
         return {"keys": [public_jwk]}
 
+    @app.get("/static/issuer.css")
+    def issuer_css() -> Response:
+        """Static stylesheet for the persona selector (no inline styles; design-system §5)."""
+        return Response(ISSUER_CSS, media_type="text/css", headers={"Cache-Control": "no-store"})
+
     @app.get("/authorize", response_class=HTMLResponse)
     def authorize(
         client_id: str,
@@ -196,17 +231,34 @@ def create_issuer_app(settings: IssuerSettings | None = None) -> FastAPI:
             "scope": scope,
             "exp": time.time() + 300,
         }
+
+        def initials(name: str) -> str:
+            words = [w for w in name.replace("Synthetic ", "").split() if w]
+            return "".join(w[0] for w in words[:2]).upper() or "U"
+
         options = "".join(
             f'<li><button type="submit" name="persona" value="{html.escape(p["key"])}">'
-            f"{html.escape(p['name'])}</button></li>"
+            f'<span class="av" aria-hidden="true">{html.escape(initials(p["name"]))}</span>'
+            f'<span class="txt"><span class="nm">{html.escape(p["name"])}</span>'
+            f'<span class="ds">{html.escape(p.get("description", ""))}</span></span>'
+            "</button></li>"
             for p in PERSONAS
         )
         return HTMLResponse(
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'><title>Synthetic sign-in"
-            "</title></head><body><main><h1>Synthetic sign-in (local/test only)</h1>"
-            "<p>Choose a synthetic persona. No real identity is used.</p>"
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>Synthetic sign-in</title><link rel='stylesheet' href='/static/issuer.css'>"
+            "</head><body><main><div class='card'><div class='brand'>"
+            "<svg viewBox='0 0 36 36' width='32' height='32' role='img'"
+            " aria-label='CallBackSurvey'>"
+            "<rect width='36' height='36' rx='9' fill='#c8102e'/><path d='M24 12.5a8 8 0 1 0 0 11'"
+            " fill='none' stroke='#fff' stroke-width='2.6' stroke-linecap='round'/>"
+            "<circle cx='25.5' cy='18' r='2.2' fill='#ffd1d9'/></svg>"
+            "<span>CallBackSurvey</span><span class='chip'>LOCAL / TEST ONLY</span></div>"
+            "<h1>Synthetic sign-in (local/test only)</h1>"
+            "<p class='lead'>Choose a synthetic persona. No real identity is used.</p>"
             f"<form method='post' action='/authorize/select'><input type='hidden' name='rid' "
-            f"value='{rid}'><ul>{options}</ul></form></main></body></html>"
+            f"value='{rid}'><ul>{options}</ul></form></div></main></body></html>"
         )
 
     @app.post("/authorize/select")

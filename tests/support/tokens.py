@@ -74,10 +74,7 @@ def invalid_variants() -> dict[str, str | None]:
     }
 
 
-def machine_token(client: str = MACHINE_CLIENT) -> str:
-    return mint(
-        sub=client,
-        client=client,
-        name=None,
-        extra={"client_id": client, "scope": "callbacks.read callbacks.write"},
-    )
+def machine_token(
+    client: str = MACHINE_CLIENT, scope: str = "callbacks.read callbacks.write"
+) -> str:
+    return mint(sub=client, client=client, name=None, extra={"client_id": client, "scope": scope})

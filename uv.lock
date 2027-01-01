@@ -133,12 +133,15 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "jsonschema" },
     { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
+    { name = "referencing" },
     { name = "rfc8785" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "structlog" },
@@ -149,7 +152,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "detect-secrets" },
-    { name = "jsonschema" },
     { name = "mypy" },
     { name = "pip-audit" },
     { name = "pytest" },
@@ -163,12 +165,15 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "alembic" },
+    { name = "cryptography", specifier = "==51.0.1" },
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "jsonschema", specifier = "==4.26.0" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pydantic-settings", specifier = ">=2" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.8" },
+    { name = "referencing", specifier = "==0.37.0" },
     { name = "rfc8785" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2" },
     { name = "structlog" },
@@ -179,7 +184,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "detect-secrets" },
-    { name = "jsonschema" },
     { name = "mypy" },
     { name = "pip-audit" },
     { name = "pytest", specifier = ">=8" },

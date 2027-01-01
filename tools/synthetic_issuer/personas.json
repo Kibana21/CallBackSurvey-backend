@@ -1,12 +1,75 @@
 [
-  {"key": "platform-admin", "sub": "synthetic:platform-admin", "name": "Synthetic Platform Admin", "groups": []},
-  {"key": "auditor", "sub": "synthetic:auditor", "name": "Synthetic Auditor", "groups": []},
-  {"key": "group-auditor", "sub": "synthetic:group-auditor", "name": "Synthetic Group Auditor", "groups": ["synthetic-auditors"]},
-  {"key": "maker", "sub": "synthetic:maker", "name": "Synthetic Survey Maker", "groups": []},
-  {"key": "checker", "sub": "synthetic:checker", "name": "Synthetic Survey Checker", "groups": []},
-  {"key": "reviewer", "sub": "synthetic:reviewer", "name": "Synthetic Compliance Reviewer", "groups": []},
-  {"key": "supervisor", "sub": "synthetic:supervisor", "name": "Synthetic Supervisor", "groups": []},
-  {"key": "ops", "sub": "synthetic:ops", "name": "Synthetic Operations Officer", "groups": []},
-  {"key": "no-roles", "sub": "synthetic:no-roles", "name": "Synthetic No Roles", "groups": []},
-  {"key": "sentinel", "sub": "synthetic:sentinel", "name": "Synthetic Sentinel", "groups": [], "email": "SENTINEL-7f3c@example.invalid"}
+  {
+    "key": "platform-admin",
+    "sub": "synthetic:platform-admin",
+    "name": "Synthetic Platform Admin",
+    "groups": [],
+    "description": "Access administration, source registry"
+  },
+  {
+    "key": "auditor",
+    "sub": "synthetic:auditor",
+    "name": "Synthetic Auditor",
+    "groups": [],
+    "description": "Audit search and integrity verification"
+  },
+  {
+    "key": "group-auditor",
+    "sub": "synthetic:group-auditor",
+    "name": "Synthetic Group Auditor",
+    "groups": [
+      "synthetic-auditors"
+    ],
+    "description": "Auditor role through an IdP group"
+  },
+  {
+    "key": "maker",
+    "sub": "synthetic:maker",
+    "name": "Synthetic Survey Maker",
+    "groups": [],
+    "description": "Survey authoring (no delivered areas yet)"
+  },
+  {
+    "key": "checker",
+    "sub": "synthetic:checker",
+    "name": "Synthetic Survey Checker",
+    "groups": [],
+    "description": "Survey approval (no delivered areas yet)"
+  },
+  {
+    "key": "reviewer",
+    "sub": "synthetic:reviewer",
+    "name": "Synthetic Compliance Reviewer",
+    "groups": [],
+    "description": "Callback cases (read) \u00b7 market SG"
+  },
+  {
+    "key": "supervisor",
+    "sub": "synthetic:supervisor",
+    "name": "Synthetic Supervisor",
+    "groups": [],
+    "description": "Cases, full context, cancellation"
+  },
+  {
+    "key": "ops",
+    "sub": "synthetic:ops",
+    "name": "Synthetic Operations Officer",
+    "groups": [],
+    "description": "Callback cases and manual intake \u00b7 market SG"
+  },
+  {
+    "key": "no-roles",
+    "sub": "synthetic:no-roles",
+    "name": "Synthetic No Roles",
+    "groups": [],
+    "description": "Signed in without any role"
+  },
+  {
+    "key": "sentinel",
+    "sub": "synthetic:sentinel",
+    "name": "Synthetic Sentinel",
+    "groups": [],
+    "email": "SENTINEL-7f3c@example.invalid",
+    "description": "Leak-scan test persona"
+  }
 ]

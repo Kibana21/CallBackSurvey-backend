@@ -1,13 +1,16 @@
-"""Credential classification — fails closed (AC-F001-004; owner clarification).
+"""Credential classification — fails closed (AC-F001-004; access-control-model.md §8).
 
-STAFF  : client (azp/client_id) is a configured staff client AND no machine scope.
-MACHINE: client is a configured machine client (mapped to a synthetic source until CP-02).
+STAFF  : client (azp/client_id) is a configured staff client, has no machine scope and is not
+         bound to a registered source.
+MACHINE: client is bound to a registered source (`bound_source_id` supplied by the caller after a
+         per-request registry lookup), and is not also a configured staff client.
 Anything else (unknown client, missing client, or contradictory signals) is UNRECOGNISED and is
 treated as unauthenticated — never as staff.
 """
 
 from __future__ import annotations
 
+import uuid
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -23,28 +26,37 @@ class CredentialKind(StrEnum):
 class Classification:
     kind: CredentialKind
     client_id: str | None
-    source_code: str | None = None
+    source_id: uuid.UUID | None = None
 
 
-def _scopes(claims: dict[str, Any]) -> set[str]:
+def scopes_of(claims: dict[str, Any]) -> set[str]:
     raw = claims.get("scope", "")
     if isinstance(raw, list):
         return {str(s) for s in raw}
     return set(str(raw).split())
 
 
-def classify(
-    claims: dict[str, Any], staff_clients: list[str], machine_clients: dict[str, str]
-) -> Classification:
+def client_of(claims: dict[str, Any]) -> str | None:
+    """The OAuth client the token was issued to, or None if absent or contradictory."""
     azp, cid = claims.get("azp"), claims.get("client_id")
     if azp is not None and cid is not None and azp != cid:
-        return Classification(CredentialKind.UNRECOGNISED, None)  # contradictory
+        return None
     client = azp if azp is not None else cid
-    if not isinstance(client, str) or not client:
+    return client if isinstance(client, str) and client else None
+
+
+def classify(
+    claims: dict[str, Any], staff_clients: list[str], bound_source_id: uuid.UUID | None
+) -> Classification:
+    client = client_of(claims)
+    if client is None:
         return Classification(CredentialKind.UNRECOGNISED, None)
-    has_machine_scope = any(s.startswith("callbacks.") for s in _scopes(claims))
-    if client in machine_clients:
-        return Classification(CredentialKind.MACHINE, client, machine_clients[client])
-    if client in staff_clients and not has_machine_scope:
+    is_staff_client = client in staff_clients
+    if bound_source_id is not None:
+        if is_staff_client:  # contradictory configuration: never trust either way
+            return Classification(CredentialKind.UNRECOGNISED, client)
+        return Classification(CredentialKind.MACHINE, client, bound_source_id)
+    has_machine_scope = any(s.startswith("callbacks.") for s in scopes_of(claims))
+    if is_staff_client and not has_machine_scope:
         return Classification(CredentialKind.STAFF, client)
     return Classification(CredentialKind.UNRECOGNISED, client)

@@ -32,6 +32,15 @@ TITLES: dict[str, str] = {
     "SOD_CONFLICT": "Separation-of-duties conflict",
     "DUPLICATE_ASSIGNMENT": "Duplicate assignment",
     "ALREADY_REVOKED": "Already revoked",
+    "IDEMPOTENCY_CONFLICT": "Request conflicts with an earlier request using the same reference",
+    "SOURCE_INACTIVE": "Source system is not active",
+    "PROGRAM_NOT_PERMITTED": "Program not permitted for this source",
+    "PAYLOAD_TOO_LARGE": "Payload too large",
+    "INVALID_STATE_TRANSITION": "Invalid state transition",
+    "ALREADY_CANCELLED": "Case already cancelled",
+    "CANCEL_ALREADY_REQUESTED": "Cancellation has already been requested",
+    "DUPLICATE_SOURCE": "Source code already registered",
+    "IDENTITY_BINDING_CONFLICT": "Identity binding conflict",
     "RATE_LIMITED": "Rate limited",
     "DEPENDENCY_UNAVAILABLE": "Dependency unavailable",
     "INTERNAL_ERROR": "Internal error",
@@ -98,6 +107,36 @@ def _pointer(loc: tuple[Any, ...]) -> str:
     return "/" + "/".join(parts)
 
 
+# Pydantic error types -> contract 422 codes (04-contracts/README.md). Unknown types pass through.
+VALIDATION_CODES = {
+    "extra_forbidden": "unknown_field",
+    "missing": "required",
+    "string_pattern_mismatch": "pattern",
+    "string_too_short": "min_length",
+    "string_too_long": "max_length",
+    "too_short": "min_properties",
+    "too_long": "max_properties",
+    "greater_than_equal": "minimum",
+    "less_than_equal": "maximum",
+    "literal_error": "enum",
+    "enum": "enum",
+    "string_type": "type",
+    "int_type": "type",
+    "int_parsing": "type",
+    "bool_type": "type",
+    "bool_parsing": "type",
+    "dict_type": "type",
+    "list_type": "type",
+    "model_type": "type",
+    "uuid_parsing": "format",
+    "datetime_parsing": "format",
+}
+
+
+def _code(pydantic_type: str) -> str:
+    return VALIDATION_CODES.get(pydantic_type, pydantic_type)
+
+
 def _validation_handler(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, RequestValidationError):
         return problem_response(500, "INTERNAL_ERROR")
@@ -105,7 +144,8 @@ def _validation_handler(_: Request, exc: Exception) -> JSONResponse:
     if any(e.get("type") == "json_invalid" for e in errs):
         return problem_response(400, "MALFORMED_REQUEST")
     items = [
-        {"pointer": _pointer(tuple(e.get("loc", ()))), "code": str(e.get("type"))} for e in errs
+        {"pointer": _pointer(tuple(e.get("loc", ()))), "code": _code(str(e.get("type")))}
+        for e in errs
     ]
     return problem_response(422, "VALIDATION_FAILED", errors=items)
 

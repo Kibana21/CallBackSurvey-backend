@@ -76,3 +76,68 @@ class AccessLogMiddleware:
                 status=status["code"],
                 duration_ms=round((time.perf_counter() - start) * 1000, 2),
             )
+
+
+INTAKE_PATHS = frozenset({"/api/v1/callback-requests", "/api/v1/manual-callback-requests"})
+INTAKE_MAX_BODY = 64 * 1024
+
+
+class BodySizeLimitMiddleware:
+    """413 PAYLOAD_TOO_LARGE for intake bodies above 64 KiB (AC-F002-004), checked on the
+    declared length and on the bytes actually received."""
+
+    def __init__(self, app: ASGIApp, limit: int = INTAKE_MAX_BODY) -> None:
+        self.app, self.limit = app, limit
+
+    async def _reject(self, send: Send) -> None:
+        import json
+
+        body = json.dumps(problem_body(413, "PAYLOAD_TOO_LARGE")).encode()
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [
+                    (b"content-type", b"application/problem+json"),
+                    (b"content-length", str(len(body)).encode()),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["path"] not in INTAKE_PATHS
+            or scope["method"] not in BODY_METHODS
+        ):
+            await self.app(scope, receive, send)
+            return
+        for name, value in scope.get("headers", []):
+            if name == b"content-length" and value.isdigit() and int(value) > self.limit:
+                await self._reject(send)
+                return
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                break
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > self.limit:
+                await self._reject(send)
+                return
+            chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": b"".join(chunks), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)

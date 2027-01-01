@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from pydantic import SecretStr
+
 from callbacksurvey.core import testdb_ops
 from callbacksurvey.core.config import AppEnv, ConfigurationError, Settings, load_settings
 from callbacksurvey.core.dbtarget import (
@@ -37,7 +39,17 @@ def test_settings() -> Settings:
             "APP_DATABASE_URL and related settings are required for database tests "
             "(set them in .env.local): " + ", ".join(exc.fields)
         ) from None
-    return base.model_copy(update={"app_env": AppEnv.TEST})
+    # Tests never use the developer's keys or the retired machine-client map (D-14, ADR-018).
+    from tests.support.settings import EPHEMERAL_HMAC, EPHEMERAL_KEK
+
+    return base.model_copy(
+        update={
+            "app_env": AppEnv.TEST,
+            "auth_machine_clients": None,
+            "context_kek": SecretStr(EPHEMERAL_KEK),
+            "dedupe_hmac_key": SecretStr(EPHEMERAL_HMAC),
+        }
+    )
 
 
 def test_target(settings: Settings) -> DatabaseTarget:

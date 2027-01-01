@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from callbacksurvey.core.config import ConfigurationError, load_settings
+from callbacksurvey.core.config import ConfigurationError, api_runtime_errors, load_settings
 from tests.support.settings import PLACEHOLDER_DB, make_settings
 
 BASE = {
@@ -80,6 +80,8 @@ def test_error_fields_never_contain_secret_values() -> None:
     assert secret not in str(exc.value)
 
 
-def test_machine_clients_json_parsed() -> None:
+def test_retired_machine_clients_refused_for_api() -> None:
+    """AC-F002-027 / D-14: AUTH_MACHINE_CLIENTS is retired; the API refuses while it is set."""
     s = make_settings(auth_machine_clients='{"c1": "SRC"}')
-    assert s.auth_machine_clients == {"c1": "SRC"}
+    assert "auth_machine_clients:retired_remove_setting" in api_runtime_errors(s)
+    assert api_runtime_errors(make_settings()) == []

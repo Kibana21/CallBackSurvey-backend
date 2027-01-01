@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from callbacksurvey.modules.identity.credentials import CredentialKind, classify
@@ -9,7 +11,7 @@ from callbacksurvey.modules.identity.tokens import TokenRejectedError
 from tests.support import tokens
 
 STAFF = ["callbacksurvey-bff"]
-MACHINE = {"synthetic-source-client": "SYNTH_SOURCE"}
+BOUND = {"synthetic-source-client": uuid.UUID("00000000-0000-4000-8000-0000000000a1")}
 
 
 async def test_valid_staff_token_accepted() -> None:
@@ -61,4 +63,13 @@ async def test_malformed_and_unknown_key_rejected() -> None:
     ],
 )
 def test_classification(claims: dict[str, str], kind: CredentialKind) -> None:
-    assert classify(claims, STAFF, MACHINE).kind is kind
+    """AC-F001-004 with the CP-02 registry binding (access-control-model §8.3)."""
+    client = claims.get("azp") or claims.get("client_id")
+    bound = BOUND.get(str(client)) if client else None
+    assert classify(claims, STAFF, bound).kind is kind
+
+
+def test_bound_staff_client_is_contradictory() -> None:
+    """A registry binding equal to a staff client is never trusted either way (fail closed)."""
+    bound = uuid.UUID("00000000-0000-4000-8000-0000000000a2")
+    assert classify({"azp": "callbacksurvey-bff"}, STAFF, bound).kind is CredentialKind.UNRECOGNISED

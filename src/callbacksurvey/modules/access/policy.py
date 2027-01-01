@@ -86,3 +86,27 @@ def effective_permissions(
                 scopes.append(a.scope)
             out[perm] = (level, scopes)
     return out
+
+
+def granting_scopes(
+    assignments: Sequence[ActiveAssignment],
+    grants: GrantIndex,
+    permission: str,
+    organisation_code: str,
+) -> list[Scope] | None:
+    """Scopes under which `permission` is granted, for building query predicates.
+
+    Returns None when an organisation-wide (O) grant applies, [] when nothing is granted.
+    T-level grants are excluded: they need an object check that list queries cannot make
+    (no review-task assignment exists before CP-06).
+    """
+    out: list[Scope] = []
+    for a in assignments:
+        g = grants.get(a.role_code, {}).get(permission)
+        if g is None or a.scope.organisation_code != organisation_code:
+            continue
+        if g.scope_level == "O":
+            return None
+        if g.scope_level == "S":
+            out.append(a.scope)
+    return out

@@ -13,10 +13,17 @@ from callbacksurvey.core.db import Database
 from callbacksurvey.core.errors import ProblemError
 from callbacksurvey.core.logging import get_logger
 from callbacksurvey.modules.audit.writer import AuditEntry, AuditWriter
-from callbacksurvey.modules.identity.credentials import CredentialKind, classify
+from callbacksurvey.modules.identity.credentials import (
+    Classification,
+    CredentialKind,
+    classify,
+    client_of,
+    scopes_of,
+)
 from callbacksurvey.modules.identity.principals import StaffPrincipal, group_ids, upsert_principal
 from callbacksurvey.modules.identity.tokens import TokenRejectedError, TokenValidator
 from callbacksurvey.modules.organisation.service import get_by_code
+from callbacksurvey.modules.sources.service import SourceRecord, find_by_binding
 
 log = get_logger("callbacksurvey.auth")
 
@@ -101,11 +108,27 @@ def _bearer(request: Request) -> str | None:
     return value.strip()
 
 
-async def authenticate(
-    request: Request,
-    db: Annotated[Database, Depends(get_db)],
-    org: Annotated[OrgContext, Depends(get_org)],
-) -> StaffPrincipal:
+@dataclass(frozen=True)
+class SourcePrincipal:
+    """An authenticated machine credential bound to exactly one registered source (§8)."""
+
+    source: SourceRecord
+    scopes: frozenset[str]
+
+    @property
+    def actor_ref(self) -> str:
+        return f"source:{self.source.source_code}"
+
+
+@dataclass(frozen=True)
+class _Verified:
+    claims: dict[str, Any]
+    classification: Classification
+    source: SourceRecord | None
+
+
+async def _verify(request: Request, db: Database, org: OrgContext) -> _Verified:
+    """Validate the bearer token and classify it (fail closed). Raises 401/429/503 problems."""
     settings: Settings = request.app.state.settings
     validator: TokenValidator = request.app.state.token_validator
     raw = _bearer(request)
@@ -118,25 +141,19 @@ async def authenticate(
             claims = (await validator.validate(raw)).claims
         except TokenRejectedError as exc:
             reason = exc.reason
+    source: SourceRecord | None = None
+    c = Classification(CredentialKind.UNRECOGNISED, None)
     if reason is None:
-        c = classify(claims, settings.auth_staff_clients, settings.auth_machine_clients)
-        if c.kind is CredentialKind.MACHINE:
-            await _audit_separately(
-                db,
-                org,
-                AuditEntry(
-                    action="access.denied",
-                    outcome="DENIED",
-                    actor_type="SOURCE",
-                    actor_ref=f"source:{c.source_code}",
-                    details={
-                        "reason": "credential_type_not_permitted",
-                        "method": request.method,
-                        "route": request.url.path,
-                    },
-                ),
-            )
-            raise ProblemError(403, "CREDENTIAL_TYPE_NOT_PERMITTED")
+        client = client_of(claims)
+        if client is not None:
+            try:
+                async with db.session() as s:
+                    source = await find_by_binding(
+                        s, org.organisation_id, str(claims.get("iss", "")), client
+                    )
+            except Exception:
+                raise ProblemError(503, "DEPENDENCY_UNAVAILABLE") from None
+        c = classify(claims, settings.auth_staff_clients, source.id if source else None)
         if c.kind is CredentialKind.UNRECOGNISED:
             reason = "unrecognised_credential"
     limiter = request.app.state.rate_limiter
@@ -158,8 +175,38 @@ async def authenticate(
                 ),
             )
         raise ProblemError(401, "AUTH_REQUIRED", headers={"WWW-Authenticate": "Bearer"})
+    return _Verified(claims, c, source if c.kind is CredentialKind.MACHINE else None)
+
+
+def _route(request: Request) -> str:
+    route = request.scope.get("route")
+    path = getattr(route, "path", None)
+    return path if isinstance(path, str) else request.url.path
+
+
+async def _deny_source(
+    request: Request, db: Database, org: OrgContext, source: SourceRecord, reason: str
+) -> None:
+    await _audit_separately(
+        db,
+        org,
+        AuditEntry(
+            action="access.denied",
+            outcome="DENIED",
+            actor_type="SOURCE",
+            actor_ref=f"source:{source.source_code}",
+            details={"reason": reason, "method": request.method, "route": _route(request)},
+        ),
+    )
+
+
+async def _staff_principal(
+    request: Request, db: Database, org: OrgContext, v: _Verified
+) -> StaffPrincipal:
+    settings: Settings = request.app.state.settings
+    claims = v.claims
     subject = str(claims["sub"])
-    retry_after = limiter.check(f"subject:{subject}")
+    retry_after = request.app.state.rate_limiter.check(f"subject:{subject}")
     if retry_after is not None:
         raise ProblemError(429, "RATE_LIMITED", headers={"Retry-After": str(retry_after)})
     groups_raw = claims.get(settings.auth_groups_claim, [])
@@ -181,6 +228,59 @@ async def authenticate(
     )
 
 
+async def _source_principal(
+    request: Request, db: Database, org: OrgContext, v: _Verified, scope: str
+) -> SourcePrincipal:
+    assert v.source is not None  # noqa: S101 - MACHINE classification implies a binding
+    retry = request.app.state.rate_limiter.check(f"source:{v.source.id}")
+    if retry is not None:
+        raise ProblemError(429, "RATE_LIMITED", headers={"Retry-After": str(retry)})
+    scopes = frozenset(scopes_of(v.claims))
+    if scope not in scopes:
+        await _deny_source(request, db, org, v.source, "missing_scope")
+        raise ProblemError(403, "PERMISSION_DENIED")
+    if not v.source.active:
+        await _deny_source(request, db, org, v.source, "source_inactive")
+        raise ProblemError(403, "SOURCE_INACTIVE")
+    return SourcePrincipal(v.source, scopes)
+
+
+async def _refuse_machine_on_staff_route(
+    request: Request, db: Database, org: OrgContext, v: _Verified
+) -> None:
+    assert v.source is not None  # noqa: S101
+    await _deny_source(request, db, org, v.source, "credential_type_not_permitted")
+    raise ProblemError(403, "CREDENTIAL_TYPE_NOT_PERMITTED")
+
+
+async def authenticate(
+    request: Request,
+    db: Annotated[Database, Depends(get_db)],
+    org: Annotated[OrgContext, Depends(get_org)],
+) -> StaffPrincipal:
+    v = await _verify(request, db, org)
+    if v.classification.kind is CredentialKind.MACHINE:
+        await _refuse_machine_on_staff_route(request, db, org, v)
+    return await _staff_principal(request, db, org, v)
+
+
+def require_source(scope: str) -> Any:
+    """Machine-only dependency: bound, active source holding `scope` (AC-F002-003)."""
+
+    async def dependency(
+        request: Request,
+        db: Annotated[Database, Depends(get_db)],
+        org: Annotated[OrgContext, Depends(get_org)],
+    ) -> SourcePrincipal:
+        v = await _verify(request, db, org)
+        if v.classification.kind is CredentialKind.STAFF:
+            raise ProblemError(403, "CREDENTIAL_TYPE_NOT_PERMITTED")
+        return await _source_principal(request, db, org, v, scope)
+
+    dependency.__name__ = f"require_source_{scope.replace('.', '_')}"
+    return Depends(dependency)
+
+
 StaffDep = Annotated[StaffPrincipal, Depends(authenticate)]
 DbDep = Annotated[Database, Depends(get_db)]
 OrgDep = Annotated[OrgContext, Depends(get_org)]
@@ -189,6 +289,7 @@ OrgDep = Annotated[OrgContext, Depends(get_org)]
 # --- Authorisation (CP-01E) -------------------------------------------------------------
 
 from callbacksurvey.modules.access.policy import ActiveAssignment, GrantIndex, decide  # noqa: E402
+from callbacksurvey.modules.access.scope import ResourceScope  # noqa: E402
 from callbacksurvey.modules.access.service import (  # noqa: E402
     Actor,
     Catalogue,
@@ -240,6 +341,38 @@ async def authorization_context(
     return AuthzContext(principal, assignments, catalogue.index, org)
 
 
+async def _authorize(
+    request: Request,
+    principal: StaffPrincipal,
+    db: Database,
+    org: OrgContext,
+    permission: str,
+) -> AuthzContext:
+    ctx = await authorization_context(request, principal, db, org)
+    decision = decide(ctx.assignments, ctx.grants, permission, org.organisation_code)
+    if not decision.allowed:
+        await _audit_separately(
+            db,
+            org,
+            AuditEntry(
+                action="access.denied",
+                outcome="DENIED",
+                actor_type="STAFF",
+                actor_ref=principal.actor_ref,
+                details={
+                    "permission": permission,
+                    "method": request.method,
+                    "route": _route(request),
+                    "reason": decision.reason,
+                },
+            ),
+        )
+        if decision.reason == "out_of_scope":
+            raise ProblemError(404, "NOT_FOUND")
+        raise ProblemError(403, "PERMISSION_DENIED")
+    return ctx
+
+
 def require(permission: str) -> Any:
     async def dependency(
         request: Request,
@@ -247,33 +380,58 @@ def require(permission: str) -> Any:
         db: DbDep,
         org: OrgDep,
     ) -> AuthzContext:
-        ctx = await authorization_context(request, principal, db, org)
-        decision = decide(ctx.assignments, ctx.grants, permission, org.organisation_code)
-        if not decision.allowed:
-            await _audit_separately(
-                db,
-                org,
-                AuditEntry(
-                    action="access.denied",
-                    outcome="DENIED",
-                    actor_type="STAFF",
-                    actor_ref=principal.actor_ref,
-                    details={
-                        "permission": permission,
-                        "method": request.method,
-                        "route": request.scope.get("route").path  # type: ignore[union-attr]
-                        if request.scope.get("route")
-                        else request.url.path,
-                        "reason": decision.reason,
-                    },
-                ),
-            )
-            if decision.reason == "out_of_scope":
-                raise ProblemError(404, "NOT_FOUND")
-            raise ProblemError(403, "PERMISSION_DENIED")
-        return ctx
+        return await _authorize(request, principal, db, org, permission)
 
     dependency.__name__ = f"require_{permission.replace('.', '_')}"
+    return Depends(dependency)
+
+
+async def enforce_resource_scope(
+    request: Request,
+    db: Database,
+    ctx: AuthzContext,
+    permission: str,
+    resource: ResourceScope,
+) -> None:
+    """Per-object scope check: out of scope is indistinguishable from absent (404, audited)."""
+    decision = decide(ctx.assignments, ctx.grants, permission, ctx.org.organisation_code, resource)
+    if decision.allowed:
+        return
+    await _audit_separately(
+        db,
+        ctx.org,
+        AuditEntry(
+            action="access.denied",
+            outcome="DENIED",
+            actor_type="STAFF",
+            actor_ref=ctx.principal.actor_ref,
+            details={
+                "permission": permission,
+                "method": request.method,
+                "route": _route(request),
+                "reason": decision.reason,
+            },
+        ),
+    )
+    raise ProblemError(404, "NOT_FOUND")
+
+
+@dataclass(frozen=True)
+class CaseReader:
+    """getCase accepts StaffOIDC (case.read) or SourceOAuth (callbacks.read)."""
+
+    staff: AuthzContext | None
+    source: SourcePrincipal | None
+
+
+def require_case_reader() -> Any:
+    async def dependency(request: Request, db: DbDep, org: OrgDep) -> CaseReader:
+        v = await _verify(request, db, org)
+        if v.classification.kind is CredentialKind.MACHINE:
+            return CaseReader(None, await _source_principal(request, db, org, v, "callbacks.read"))
+        principal = await _staff_principal(request, db, org, v)
+        return CaseReader(await _authorize(request, principal, db, org, "case.read"), None)
+
     return Depends(dependency)
 
 

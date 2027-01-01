@@ -13,6 +13,8 @@ from callbacksurvey.core.db import Database
 from callbacksurvey.core.dbtarget import require_test_target
 from callbacksurvey.core.testdb_ops import controlled_cleanup
 from callbacksurvey.modules.access.synthetic_seed import seed_synthetic
+from callbacksurvey.modules.configuration.synthetic_seed import seed_cp02
+from callbacksurvey.modules.organisation.service import get_by_code
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,7 +49,12 @@ def prepare_e2e() -> None:
         assert engine is not None  # noqa: S101
         async with engine.connect() as conn:
             await controlled_cleanup(conn, db.target)
-        return await seed_synthetic(db, settings)
+        n = await seed_synthetic(db, settings)
+        async with db.session() as s:
+            org = await get_by_code(s, settings.organisation_code)
+        assert org is not None  # noqa: S101 - bootstrapped by seed_synthetic
+        await seed_cp02(db, settings, org)  # CP-02 synthetic configuration and sources
+        return n
 
     n = run_with_db(settings, _prepare)
     typer.echo(f"callbacksurvey_test prepared for e2e ({n} seed assignments)")

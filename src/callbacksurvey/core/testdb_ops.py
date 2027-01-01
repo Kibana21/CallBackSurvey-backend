@@ -16,6 +16,22 @@ from callbacksurvey.core.dbtarget import (
 
 # Deletion order respects foreign keys. Catalogue tables (migration seed) are never touched.
 CLEANUP_TABLES = (
+    # CP-02 (children first)
+    "outbox_events",
+    "case_events",
+    "case_assignments",
+    "case_context_snapshots",
+    "call_attempts",
+    "callback_cases",
+    "callback_requests",
+    "assignment_rule_versions",
+    "survey_versions",
+    "surveys",
+    "program_versions",
+    "programs",
+    "source_program_grants",
+    "source_systems",
+    # CP-01
     "bff_sessions",
     "role_assignments",
     "principals",
@@ -24,7 +40,18 @@ CLEANUP_TABLES = (
     "audit_chain_heads",
     "organisations",
 )
-AUDIT_TRIGGER_TABLES = frozenset({"audit_events"})
+AUDIT_TRIGGER_TABLES = frozenset(
+    {
+        "audit_events",
+        # CP-02 append-only / immutable-version tables (same guarded handling as audit)
+        "case_events",
+        "case_assignments",
+        "case_context_snapshots",
+        "program_versions",
+        "survey_versions",
+        "assignment_rule_versions",
+    }
+)
 
 
 async def existing_tables(conn: AsyncConnection) -> set[str]:

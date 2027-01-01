@@ -6,7 +6,10 @@ boot failures.
 
 from __future__ import annotations
 
-import json
+import base64
+import binascii
+import os
+import re
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Any
@@ -44,7 +47,9 @@ class Settings(BaseSettings):
     auth_jwks_url: str | None = None
     auth_synthetic_enabled: bool = False
     auth_groups_claim: str = "groups"
-    auth_machine_clients: Annotated[dict[str, str], NoDecode] = Field(default_factory=dict)
+    # Retired in CP-02 (P-05, D-14): machine identities are bound in the source registry. Kept only
+    # so that the API can refuse to boot while it is still configured (see `api_runtime_errors`).
+    auth_machine_clients: str | None = None
     # Positive staff identification: access tokens must be issued to one of these clients.
     auth_staff_clients: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: ["callbacksurvey-bff"]
@@ -55,19 +60,22 @@ class Settings(BaseSettings):
     token_rejection_audit_per_minute: int = Field(default=1, ge=1)
     log_level: str = "INFO"
     api_host: str = "127.0.0.1"
-    api_port: int = Field(default=8000, ge=1, le=65535)
+    api_port: int = Field(default=8001, ge=1, le=65535)
+    # ADR-018 keys, format `<key_id>:<base64 of 32 bytes>`. Required by the API (not by the CLI).
+    context_kek: SecretStr | None = None
+    dedupe_hmac_key: SecretStr | None = None
     callbacksurvey_specs_path: str = "../CallBackSurvey-specs"
 
-    @field_validator("auth_machine_clients", mode="before")
+    @field_validator("context_kek", "dedupe_hmac_key", mode="before")
     @classmethod
-    def _parse_machine_clients(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            parsed = json.loads(value) if value.strip() else {}
-            if not isinstance(parsed, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in parsed.items()
-            ):
-                raise ValueError("must be a JSON object of client_id to source code")
-            return parsed
+    def _blank_key_is_unset(cls, value: Any) -> Any:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("context_kek", "dedupe_hmac_key", mode="after")
+    @classmethod
+    def _key_format(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            parse_key(value.get_secret_value())  # ValueError; the value is never echoed
         return value
 
     @field_validator("auth_staff_clients", mode="before")
@@ -89,8 +97,6 @@ class Settings(BaseSettings):
     def _fail_closed(self) -> Settings:
         if not self.app_database_url.get_secret_value().strip():
             raise ValueError("APP_DATABASE_URL is required")
-        if set(self.auth_staff_clients) & set(self.auth_machine_clients):
-            raise ValueError("a client cannot be both a staff and a machine client")
         if self.synthetic_allowed:
             return self
         # Non-local/test environments: refuse synthetic authentication in any form.
@@ -100,6 +106,45 @@ class Settings(BaseSettings):
         if issuer_host in LOOPBACK_HOSTS or not self.auth_issuer.startswith("https://"):
             raise ValueError("a synthetic or non-HTTPS issuer is not trusted in this environment")
         return self
+
+
+KEY_ID_PATTERN = re.compile(r"^[a-z0-9-]{1,32}$")
+
+
+def parse_key(raw: str) -> tuple[str, bytes]:
+    """Parse `<key_id>:<base64 32 bytes>` (ADR-018). Errors never include the value."""
+    key_id, sep, b64 = raw.strip().partition(":")
+    if not sep or not KEY_ID_PATTERN.fullmatch(key_id):
+        raise ValueError("key must be formatted <key_id>:<base64>")
+    try:
+        material = base64.b64decode(b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("key material is not valid base64") from None
+    if len(material) != 32:
+        raise ValueError("key material must be exactly 32 bytes")
+    return key_id, material
+
+
+def ephemeral_key(key_id: str) -> str:
+    """Random in-memory key in the ADR-018 format, for automated tests only (never persisted)."""
+    return f"{key_id}:" + base64.b64encode(os.urandom(32)).decode()
+
+
+def api_runtime_errors(settings: Settings) -> list[str]:
+    """Extra fail-closed checks for serving the API (AC-F002-027). Field names only."""
+    errors: list[str] = []
+    if settings.auth_machine_clients is not None and settings.auth_machine_clients.strip():
+        errors.append("auth_machine_clients:retired_remove_setting")
+    if settings.context_kek is None:
+        errors.append("context_kek:missing")
+    if settings.dedupe_hmac_key is None:
+        errors.append("dedupe_hmac_key:missing")
+    if settings.context_kek is not None and settings.dedupe_hmac_key is not None:
+        kek_id, kek = parse_key(settings.context_kek.get_secret_value())
+        hmac_id, hmac_key = parse_key(settings.dedupe_hmac_key.get_secret_value())
+        if kek == hmac_key or kek_id == hmac_id:
+            errors.append("dedupe_hmac_key:must_differ_from_context_kek")
+    return errors
 
 
 class ConfigurationError(Exception):

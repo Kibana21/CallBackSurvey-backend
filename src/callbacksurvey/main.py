@@ -9,11 +9,21 @@ from fastapi import FastAPI
 
 from callbacksurvey import __version__
 from callbacksurvey.api.deps import RejectionSampler
-from callbacksurvey.api.middleware import AccessLogMiddleware, JsonContentTypeMiddleware
-from callbacksurvey.api.routers import access, audit, health, me
+from callbacksurvey.api.middleware import (
+    AccessLogMiddleware,
+    BodySizeLimitMiddleware,
+    JsonContentTypeMiddleware,
+)
+from callbacksurvey.api.routers import access, audit, cases, health, intake, me, sources
 from callbacksurvey.core.clock import Clock, SystemClock
-from callbacksurvey.core.config import Settings, get_settings
+from callbacksurvey.core.config import (
+    ConfigurationError,
+    Settings,
+    api_runtime_errors,
+    get_settings,
+)
 from callbacksurvey.core.correlation import CorrelationMiddleware
+from callbacksurvey.core.crypto import Keyring
 from callbacksurvey.core.db import Database, build_engine
 from callbacksurvey.core.dbtarget import resolve_database_target
 from callbacksurvey.core.errors import install_error_handlers
@@ -27,8 +37,16 @@ def create_app(
     database: Database | None = None,
     token_validator: TokenValidator | None = None,
     clock: Clock | None = None,
+    keyring: Keyring | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
+    runtime_errors = api_runtime_errors(settings)
+    if keyring is not None:  # injected (tests): only the key presence checks are satisfied
+        runtime_errors = [
+            e for e in runtime_errors if not e.startswith(("context_kek", "dedupe_hmac_key"))
+        ]
+    if runtime_errors:
+        raise ConfigurationError(runtime_errors)
     clock = clock or SystemClock()
     configure_logging(settings.log_level)
 
@@ -63,6 +81,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.clock = clock
+    app.state.keyring = keyring or Keyring.from_settings(settings)
     app.state.token_validator = token_validator or TokenValidator(
         JwksProvider(settings.auth_issuer, settings.auth_jwks_url),
         settings.auth_issuer,
@@ -78,7 +97,11 @@ def create_app(
     app.include_router(me.router)
     app.include_router(access.router)
     app.include_router(audit.router)
+    app.include_router(sources.router)
+    app.include_router(intake.router)
+    app.include_router(cases.router)
     # Middleware order: outermost added last.
+    app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(JsonContentTypeMiddleware)
     app.add_middleware(AccessLogMiddleware)
     app.add_middleware(CorrelationMiddleware)

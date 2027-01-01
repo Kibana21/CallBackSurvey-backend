@@ -38,6 +38,16 @@ def cp01_operations() -> list[tuple[str, str, dict[str, Any]]]:
     return ops
 
 
+def operations(*checkpoints: str) -> list[tuple[str, str, dict[str, Any]]]:
+    return [
+        (method.upper(), path, op)
+        for path, item in openapi()["paths"].items()
+        for method, op in item.items()
+        if method in {"get", "post", "put", "patch", "delete"}
+        and op.get("x-checkpoint") in checkpoints
+    ]
+
+
 def staff_operations() -> list[tuple[str, str, dict[str, Any]]]:
     return [o for o in cp01_operations() if any("StaffOIDC" in s for s in o[2].get("security", []))]
 

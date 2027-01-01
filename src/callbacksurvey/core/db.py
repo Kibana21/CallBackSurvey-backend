@@ -30,7 +30,8 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING)
 
 
-BASE_OPTIONS = "-c statement_timeout=5000 -c lock_timeout=2000"
+# Sessions run in UTC so timestamptz values always round-trip as UTC (AGENTS.md §5).
+BASE_OPTIONS = "-c statement_timeout=5000 -c lock_timeout=2000 -c TimeZone=UTC"
 
 
 def connect_args(target: DatabaseTarget) -> dict[str, Any]:
