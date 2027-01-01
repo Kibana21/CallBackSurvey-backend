@@ -119,6 +119,13 @@ class CaseAssignment(Base):
             unique=True,
             postgresql_where=text("supersedes_id IS NULL"),
         ),
+        # An assignment is replaced at most once (reassignment, CP-03).
+        Index(
+            "uq_case_assignments_supersedes",
+            "supersedes_id",
+            unique=True,
+            postgresql_where=text("supersedes_id IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -135,6 +142,7 @@ class CaseAssignment(Base):
     actor_ref: Mapped[str] = mapped_column(String(128))
     effective_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     supersedes_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("case_assignments.id"))
+    reason_code: Mapped[str | None] = mapped_column(String(40))
 
 
 class CaseEvent(Base):

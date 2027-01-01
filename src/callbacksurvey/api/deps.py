@@ -416,6 +416,28 @@ async def enforce_resource_scope(
     raise ProblemError(404, "NOT_FOUND")
 
 
+async def audit_denial(
+    request: Request, db: Database, ctx: AuthzContext, permission: str, reason: str
+) -> None:
+    """Record a refusal decided inside a command (its own transaction has been rolled back)."""
+    await _audit_separately(
+        db,
+        ctx.org,
+        AuditEntry(
+            action="access.denied",
+            outcome="DENIED",
+            actor_type="STAFF",
+            actor_ref=ctx.principal.actor_ref,
+            details={
+                "permission": permission,
+                "method": request.method,
+                "route": _route(request),
+                "reason": reason,
+            },
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class CaseReader:
     """getCase accepts StaffOIDC (case.read) or SourceOAuth (callbacks.read)."""

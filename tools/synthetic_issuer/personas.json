@@ -27,14 +27,14 @@
     "sub": "synthetic:maker",
     "name": "Synthetic Survey Maker",
     "groups": [],
-    "description": "Survey authoring (no delivered areas yet)"
+    "description": "Program setup (customer fields), submit for approval \u00b7 market SG"
   },
   {
     "key": "checker",
     "sub": "synthetic:checker",
     "name": "Synthetic Survey Checker",
     "groups": [],
-    "description": "Survey approval (no delivered areas yet)"
+    "description": "Approvals: review, approve, publish \u00b7 market SG"
   },
   {
     "key": "reviewer",

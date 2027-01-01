@@ -14,7 +14,18 @@ from callbacksurvey.api.middleware import (
     BodySizeLimitMiddleware,
     JsonContentTypeMiddleware,
 )
-from callbacksurvey.api.routers import access, audit, cases, health, intake, me, sources
+from callbacksurvey.api.routers import (
+    access,
+    assignment,
+    audit,
+    cases,
+    configuration,
+    health,
+    intake,
+    me,
+    sources,
+    studio,
+)
 from callbacksurvey.core.clock import Clock, SystemClock
 from callbacksurvey.core.config import (
     ConfigurationError,
@@ -100,6 +111,9 @@ def create_app(
     app.include_router(sources.router)
     app.include_router(intake.router)
     app.include_router(cases.router)
+    app.include_router(configuration.router)
+    app.include_router(studio.router)
+    app.include_router(assignment.router)
     # Middleware order: outermost added last.
     app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(JsonContentTypeMiddleware)

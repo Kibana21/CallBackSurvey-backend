@@ -43,7 +43,17 @@ CancelReasonCode = Literal[
     "SYNTHETIC_TEST_CLEANUP",
     "OTHER",
 ]
-AssignmentReason = Literal["NO_DEFAULT_SURVEY", "NO_ACTIVE_SURVEY_VERSION"]
+AssignmentReason = Literal[
+    "NO_DEFAULT_SURVEY",
+    "NO_ACTIVE_SURVEY_VERSION",
+    "NO_RULE_MATCHED",
+    "RULE_INPUT_UNKNOWN",
+    "NO_ACTIVE_RULE_SET",
+    "SURVEY_VERSION_ON_HOLD",
+    "SURVEY_INCOMPATIBLE_WITH_CASE_PROGRAM",
+    "EVALUATION_ERROR",
+]
+AssignmentBasis = Literal["DEFAULT_SURVEY", "REQUESTED_SURVEY", "RULE_MATCH", "MANUAL_SELECTION"]
 AttentionReason = Literal[
     "RETRIES_EXHAUSTED", "CONTACT_POLICY_STOP", "IRRECOVERABLE_ATTEMPT", "EVALUATION_FAILED"
 ]
@@ -162,7 +172,7 @@ class CaseAssignmentDto(Strict):
     survey_code: Code
     assignment_rule_version_id: uuid.UUID
     configuration_hash: Sha256
-    basis: Literal["DEFAULT_SURVEY", "REQUESTED_SURVEY"]
+    basis: AssignmentBasis
     effective_at: datetime
 
 

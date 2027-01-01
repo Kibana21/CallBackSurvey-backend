@@ -45,6 +45,64 @@ ACTIONS: dict[str, frozenset[str]] = {
     "case.cancelled": frozenset({"case_id", "reason_code", "row_version"}),
     "case.cancel_requested": frozenset({"case_id", "reason_code", "row_version"}),
     "case.context_viewed": frozenset({"case_id", "field_pointers"}),
+    # CP-03 (audit-integrity.md §7 CP-03 additions). Ids, codes and hashes only.
+    "config.artefact.created": frozenset({"artefact_type", "artefact_id", "code", "market_code"}),
+    **{
+        f"config.version.{verb}": frozenset(
+            {
+                "artefact_type",
+                "code",
+                "market_code",
+                "version_id",
+                "version_no",
+                "row_version",
+                "content_hash",
+                "from_state",
+                "to_state",
+                "review_id",
+                "bundle_id",
+                "reason_code",
+                "based_on_version_id",
+                "related_version_id",
+            }
+        )
+        for verb in (
+            "created",
+            "saved",
+            "discarded",
+            "submitted",
+            "approved",
+            "rejected",
+            "submission_cancelled",
+            "published",
+            "superseded",
+            "retired",
+            "hold_placed",
+            "hold_released",
+            "withdrawn",
+        )
+    },
+    # CP-03 Milestone 3: case assignment commands. Ids, codes and hashes only; never a value.
+    **{
+        action: frozenset(
+            {
+                "case_id",
+                "decision_id",
+                "assignment_id",
+                "supersedes_assignment_id",
+                "survey_version_id",
+                "previous_survey_version_id",
+                "assignment_rule_version_id",
+                "basis",
+                "pending_reason",
+                "reason_code",
+                "mode",
+                "row_version",
+            }
+        )
+        for action in ("case.assigned", "case.reassigned", "case.assignment_reevaluated")
+    },
+    "case.assignment_detail_viewed": frozenset({"case_id", "decision_id"}),
 }
 ACTOR_TYPES = frozenset({"STAFF", "SOURCE", "SYSTEM", "ANONYMOUS"})
 OUTCOMES = frozenset({"SUCCEEDED", "DENIED", "FAILED"})

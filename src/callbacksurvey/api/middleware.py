@@ -10,6 +10,8 @@ from callbacksurvey.core.errors import problem_body
 from callbacksurvey.core.logging import get_logger
 
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
+# CP-03 operations that take no request body in the contract (validate<Type>Version).
+BODYLESS_SUFFIXES = ("/validate",)
 
 
 class JsonContentTypeMiddleware:
@@ -23,6 +25,7 @@ class JsonContentTypeMiddleware:
             scope["type"] == "http"
             and scope["method"] in BODY_METHODS
             and scope["path"].startswith("/api/")
+            and not scope["path"].endswith(BODYLESS_SUFFIXES)
         ):
             ctype = ""
             for name, value in scope.get("headers", []):
@@ -80,6 +83,24 @@ class AccessLogMiddleware:
 
 INTAKE_PATHS = frozenset({"/api/v1/callback-requests", "/api/v1/manual-callback-requests"})
 INTAKE_MAX_BODY = 64 * 1024
+# CP-03 draft saves: one configuration document set per request, at most 512 KiB (contract 0.4.0).
+CONFIG_DRAFT_PREFIXES = (
+    "/api/v1/program-versions/",
+    "/api/v1/rule-set-versions/",
+    "/api/v1/question-module-versions/",
+    "/api/v1/conversation-profile-versions/",
+    "/api/v1/survey-versions/",
+)
+CONFIG_MAX_BODY = 512 * 1024
+
+
+def _limit_for(scope: Scope, default: int) -> int | None:
+    path, method = scope["path"], scope["method"]
+    if path in INTAKE_PATHS and method in BODY_METHODS:
+        return default
+    if method == "PUT" and path.startswith(CONFIG_DRAFT_PREFIXES):
+        return CONFIG_MAX_BODY
+    return None
 
 
 class BodySizeLimitMiddleware:
@@ -106,15 +127,12 @@ class BodySizeLimitMiddleware:
         await send({"type": "http.response.body", "body": body})
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if (
-            scope["type"] != "http"
-            or scope["path"] not in INTAKE_PATHS
-            or scope["method"] not in BODY_METHODS
-        ):
+        limit = _limit_for(scope, self.limit) if scope["type"] == "http" else None
+        if limit is None:
             await self.app(scope, receive, send)
             return
         for name, value in scope.get("headers", []):
-            if name == b"content-length" and value.isdigit() and int(value) > self.limit:
+            if name == b"content-length" and value.isdigit() and int(value) > limit:
                 await self._reject(send)
                 return
         chunks: list[bytes] = []
@@ -125,7 +143,7 @@ class BodySizeLimitMiddleware:
                 break
             chunk = message.get("body", b"")
             size += len(chunk)
-            if size > self.limit:
+            if size > limit:
                 await self._reject(send)
                 return
             chunks.append(chunk)

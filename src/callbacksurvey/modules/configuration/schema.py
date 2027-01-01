@@ -110,6 +110,35 @@ def rule_schema(specs_path: str, version: int) -> dict[str, Any]:
     return _load_json(str(Path(specs_path) / RULE_SCHEMA_RELATIVE.format(n=version)))
 
 
+def ordered_schema(schema: Any, field_order: Any) -> Any:
+    """The schema with every `properties` object in the author's order.
+
+    PostgreSQL JSONB does not keep property order, so the order business users choose is stored
+    explicitly in `program_document.field_order` (group data pointer -> field names; the root
+    group is the empty pointer) and applied here whenever a schema is served. Fields that the
+    list does not name follow in stored order; names it lists that do not exist are ignored.
+    Technical field names, hashes and validation are unaffected (RFC 8785 sorts keys).
+    """
+    if not isinstance(field_order, dict) or not field_order:
+        return schema
+
+    def walk(node: Any, pointer: str) -> Any:
+        if not isinstance(node, dict):
+            return node
+        t = node.get("type")
+        if t == "array":
+            return {**node, "items": walk(node.get("items"), f"{pointer}/*")}
+        props = node.get("properties")
+        if t != "object" or not isinstance(props, dict):
+            return node
+        wanted = field_order.get(pointer)
+        names = [n for n in wanted if n in props] if isinstance(wanted, list) else []
+        names += [n for n in props if n not in names]
+        return {**node, "properties": {n: walk(props[n], f"{pointer}/{n}") for n in names}}
+
+    return walk(schema, "")
+
+
 def _leaves(
     schema: dict[str, Any], prefix: str = ""
 ) -> list[tuple[str, dict[str, Any], str | None]]:

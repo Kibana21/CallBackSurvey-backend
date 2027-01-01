@@ -10,7 +10,14 @@ from collections.abc import Callable
 
 from callbacksurvey.core.config import AppEnv, Settings
 
-POINTS = ("after_request", "after_case", "after_snapshot", "after_assignment", "after_events")
+POINTS = (
+    "after_request",
+    "after_case",
+    "after_snapshot",
+    "after_assignment",
+    "after_events",
+    "after_decision",
+)
 _hook: Callable[[str], None] | None = None
 
 

@@ -2,6 +2,7 @@
 
 from callbacksurvey.core.db import Base
 from callbacksurvey.modules.access import models as access_models
+from callbacksurvey.modules.assignment import models as assignment_models
 from callbacksurvey.modules.audit import models as audit_models
 from callbacksurvey.modules.bff import models as bff_models
 from callbacksurvey.modules.cases import models as cases_models
@@ -14,6 +15,7 @@ from callbacksurvey.modules.sources import models as sources_models
 __all__ = [
     "Base",
     "access_models",
+    "assignment_models",
     "audit_models",
     "bff_models",
     "cases_models",

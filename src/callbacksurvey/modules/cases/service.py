@@ -15,13 +15,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, exists, false, or_, select, true
+from sqlalchemy import ColumnElement, and_, exists, false, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from callbacksurvey.core.crypto import Keyring, SealedDocument
 from callbacksurvey.core.errors import ProblemError
 from callbacksurvey.modules.access.scope import Scope
-from callbacksurvey.modules.cases.domain import decide_cancel
+from callbacksurvey.modules.cases.domain import TERMINAL, decide_cancel
 from callbacksurvey.modules.cases.models import (
     LIVE_ATTEMPT_STATUSES,
     CallAttempt,
@@ -77,6 +78,7 @@ async def _record_event(
     actor: Actor,
     correlation_id: str,
     now: datetime,
+    schema_version: int = EVENT_SCHEMA_VERSION,
 ) -> None:
     case.last_event_sequence += 1
     event_id = uuid.uuid4()
@@ -87,7 +89,7 @@ async def _record_event(
             case_id=case.id,
             sequence=case.last_event_sequence,
             event_type=event_type,
-            schema_version=EVENT_SCHEMA_VERSION,
+            schema_version=schema_version,
             occurred_at=now,
             actor_type=actor.actor_type,
             actor_ref=actor.actor_ref,
@@ -100,7 +102,7 @@ async def _record_event(
         {
             "event_id": str(event_id),
             "event_type": event_type,
-            "schema_version": EVENT_SCHEMA_VERSION,
+            "schema_version": schema_version,
             "occurred_at": now.isoformat().replace("+00:00", "Z"),
             "correlation_id": correlation_id,
             "aggregate_type": AGGREGATE,
@@ -349,14 +351,247 @@ async def has_live_attempt(session: AsyncSession, case_id: uuid.UUID) -> bool:
     )
 
 
+async def has_unresolved_cases(session: AsyncSession, program_version_id: uuid.UUID) -> bool:
+    """True while any case that is not closed or cancelled is pinned to the program version.
+
+    Used by configuration retirement (CP-03): such a case still needs its pinned program
+    version and that version's survey selection, for example to be assigned or re-checked."""
+    row = await session.execute(
+        select(CallbackCase.id)
+        .where(
+            CallbackCase.program_version_id == program_version_id,
+            CallbackCase.status.not_in(tuple(TERMINAL)),
+        )
+        .limit(1)
+    )
+    return row.first() is not None
+
+
 async def current_assignment(session: AsyncSession, case_id: uuid.UUID) -> CaseAssignment | None:
+    """The assignment in force: the one no later assignment replaces. Replaced rows are kept
+    unaltered, so the current row is found by the absence of a successor."""
+    later = aliased(CaseAssignment)
     return (
         await session.execute(
             select(CaseAssignment).where(
-                CaseAssignment.case_id == case_id, CaseAssignment.supersedes_id.is_(None)
+                CaseAssignment.case_id == case_id,
+                ~exists().where(later.supersedes_id == CaseAssignment.id),
             )
         )
     ).scalar_one_or_none()
+
+
+async def assignment_history(session: AsyncSession, case_id: uuid.UUID) -> list[CaseAssignment]:
+    rows = await session.execute(
+        select(CaseAssignment)
+        .where(CaseAssignment.case_id == case_id)
+        .order_by(CaseAssignment.effective_at, CaseAssignment.id)
+    )
+    return list(rows.scalars())
+
+
+async def has_any_attempt(session: AsyncSession, case_id: uuid.UUID) -> bool:
+    """True once any call attempt has ever been created for the case (RS-3, RS-4)."""
+    return bool(await session.scalar(select(exists().where(CallAttempt.case_id == case_id))))
+
+
+async def lock_case(
+    session: AsyncSession, organisation_id: uuid.UUID, case_id: uuid.UUID
+) -> CallbackCase | None:
+    return (
+        await session.execute(
+            select(CallbackCase)
+            .where(CallbackCase.organisation_id == organisation_id, CallbackCase.id == case_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+
+
+# --- assignment commands (CP-03; state-machines C3, C4) --------------------------------------
+
+ASSIGNMENT_EVENT_SCHEMA_VERSION = 2
+
+
+async def apply_assignment(
+    session: AsyncSession,
+    case: CallbackCase,
+    resolved: ResolvedAssignment,
+    *,
+    decision_id: uuid.UUID,
+    trigger: str,
+    reason_code: str,
+    actor: Actor,
+    correlation_id: str,
+    now: datetime,
+) -> tuple[CaseAssignment, CaseAssignment | None]:
+    """Pin a survey version to a locked case: C3 for a waiting case, C4 for a READY case. The
+    previous assignment row is never altered; the new row records which one it replaces."""
+    previous = await current_assignment(session, case.id)
+    row = CaseAssignment(
+        id=uuid.uuid4(),
+        case_id=case.id,
+        program_version_id=resolved.program_version_id,
+        survey_version_id=resolved.survey_version_id,
+        assignment_rule_version_id=resolved.assignment_rule_version_id,
+        survey_code=resolved.survey_code,
+        configuration_hash=resolved.configuration_hash,
+        basis=resolved.basis,
+        actor_type=actor.actor_type,
+        actor_ref=actor.actor_ref,
+        effective_at=now,
+        supersedes_id=previous.id if previous else None,
+        reason_code=reason_code,
+    )
+    session.add(row)
+    case.status = "READY"
+    case.assignment_reason = None
+    case.row_version += 1
+    case.updated_at = now
+    await session.flush()
+    payload: dict[str, Any] = {
+        "assignment_id": str(row.id),
+        "program_version_id": str(row.program_version_id),
+        "survey_version_id": str(row.survey_version_id),
+        "assignment_rule_version_id": str(row.assignment_rule_version_id),
+        "configuration_hash": row.configuration_hash,
+        "basis": row.basis,
+        "trigger": trigger,
+        "reason_code": reason_code,
+        "decision_id": str(decision_id),
+    }
+    if previous is not None:
+        payload["supersedes_assignment_id"] = str(previous.id)
+    await _record_event(
+        session,
+        case,
+        "CASE_ASSIGNED",
+        payload,
+        actor,
+        correlation_id,
+        now,
+        ASSIGNMENT_EVENT_SCHEMA_VERSION,
+    )
+    await session.flush()
+    return row, previous
+
+
+async def keep_pending(
+    session: AsyncSession,
+    case: CallbackCase,
+    reason: str,
+    *,
+    decision_id: uuid.UUID,
+    trigger: str,
+    actor: Actor,
+    correlation_id: str,
+    now: datetime,
+) -> None:
+    """A re-evaluation selected no survey. A waiting case keeps waiting with the current
+    reason (an event is written when the reason changed); a READY case keeps its assignment."""
+    if case.status != "PENDING_ASSIGNMENT" or case.assignment_reason == reason:
+        return
+    case.assignment_reason = reason
+    case.row_version += 1
+    case.updated_at = now
+    await _record_event(
+        session,
+        case,
+        "CASE_ASSIGNMENT_REQUIRED",
+        {"assignment_reason": reason, "trigger": trigger, "decision_id": str(decision_id)},
+        actor,
+        correlation_id,
+        now,
+        ASSIGNMENT_EVENT_SCHEMA_VERSION,
+    )
+    await session.flush()
+
+
+async def pending_cases(
+    session: AsyncSession,
+    organisation_id: uuid.UUID,
+    program_code: str,
+    market_code: str,
+    *,
+    scopes: list[Scope] | None,
+    limit: int,
+) -> tuple[list[uuid.UUID], bool]:
+    """Oldest waiting cases of a program inside the caller's scope (RS-5)."""
+    rows = list(
+        (
+            await session.execute(
+                select(CallbackCase.id)
+                .where(
+                    CallbackCase.organisation_id == organisation_id,
+                    CallbackCase.program_code == program_code,
+                    CallbackCase.market_code == market_code,
+                    CallbackCase.status == "PENDING_ASSIGNMENT",
+                    scope_predicate(scopes),
+                )
+                .order_by(CallbackCase.created_at, CallbackCase.id)
+                .limit(limit + 1)
+            )
+        ).scalars()
+    )
+    return rows[:limit], len(rows) > limit
+
+
+async def affected_cases(
+    session: AsyncSession,
+    organisation_id: uuid.UUID,
+    survey_version_id: uuid.UUID,
+    *,
+    scopes: list[Scope] | None,
+    has_attempt: bool | None,
+    after: tuple[datetime, uuid.UUID] | None,
+    limit: int,
+) -> tuple[list[tuple[CallbackCase, CaseAssignment, bool]], bool]:
+    """Open cases whose current assignment pins the survey version (§12 rule 2)."""
+    later = aliased(CaseAssignment)
+    attempted = exists().where(CallAttempt.case_id == CallbackCase.id)
+    q = (
+        select(CallbackCase, CaseAssignment, attempted)
+        .join(CaseAssignment, CaseAssignment.case_id == CallbackCase.id)
+        .where(
+            CallbackCase.organisation_id == organisation_id,
+            CaseAssignment.survey_version_id == survey_version_id,
+            ~exists().where(later.supersedes_id == CaseAssignment.id),
+            CallbackCase.status.not_in(tuple(TERMINAL)),
+            scope_predicate(scopes),
+        )
+    )
+    if has_attempt is not None:
+        q = q.where(attempted if has_attempt else ~attempted)
+    if after is not None:
+        q = q.where(
+            or_(
+                CallbackCase.created_at < after[0],
+                and_(CallbackCase.created_at == after[0], CallbackCase.id < after[1]),
+            )
+        )
+    rows = [
+        (r[0], r[1], bool(r[2]))
+        for r in await session.execute(
+            q.order_by(CallbackCase.created_at.desc(), CallbackCase.id.desc()).limit(limit + 1)
+        )
+    ]
+    return rows[:limit], len(rows) > limit
+
+
+async def affected_count(session: AsyncSession, survey_version_id: uuid.UUID) -> int:
+    later = aliased(CaseAssignment)
+    return int(
+        await session.scalar(
+            select(func.count())
+            .select_from(CallbackCase)
+            .join(CaseAssignment, CaseAssignment.case_id == CallbackCase.id)
+            .where(
+                CaseAssignment.survey_version_id == survey_version_id,
+                ~exists().where(later.supersedes_id == CaseAssignment.id),
+                CallbackCase.status.not_in(tuple(TERMINAL)),
+            )
+        )
+        or 0
+    )
 
 
 async def snapshot(session: AsyncSession, case_id: uuid.UUID) -> CaseContextSnapshot:

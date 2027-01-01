@@ -41,6 +41,17 @@ TITLES: dict[str, str] = {
     "CANCEL_ALREADY_REQUESTED": "Cancellation has already been requested",
     "DUPLICATE_SOURCE": "Source code already registered",
     "IDENTITY_BINDING_CONFLICT": "Identity binding conflict",
+    # CP-03 configuration lifecycle (configuration-authoring.md §8.4)
+    "DRAFT_EXISTS": "A draft version already exists",
+    "CANDIDATE_EXISTS": "Another version is already submitted or approved",
+    "VALIDATION_BLOCKED": "Validation errors block submission",
+    "WARNINGS_NOT_ACKNOWLEDGED": "Validation warnings have not been acknowledged",
+    "EVIDENCE_MISSING": "Required release evidence is missing",
+    "CONTENT_HASH_MISMATCH": "The reviewed content does not match the stored content",
+    "PUBLISH_BLOCKED": "Publish checks failed",
+    "IN_USE": "The version is still in use",
+    "HOLD_EXISTS": "The version is already on hold",
+    "NO_ACTIVE_HOLD": "The version is not on hold",
     "RATE_LIMITED": "Rate limited",
     "DEPENDENCY_UNAVAILABLE": "Dependency unavailable",
     "INTERNAL_ERROR": "Internal error",
@@ -55,6 +66,7 @@ class ProblemError(Exception):
         detail: str | None = None,
         errors: list[dict[str, str]] | None = None,
         headers: dict[str, str] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(code)
         if code not in TITLES:
@@ -64,6 +76,7 @@ class ProblemError(Exception):
         self.detail = detail
         self.errors = errors
         self.headers = headers or {}
+        self.extra = extra or {}
 
 
 def problem_body(
@@ -89,9 +102,10 @@ def problem_response(
     detail: str | None = None,
     errors: list[dict[str, str]] | None = None,
     headers: dict[str, str] | None = None,
+    extra: dict[str, Any] | None = None,
 ) -> JSONResponse:
     return JSONResponse(
-        problem_body(status, code, detail, errors),
+        {**problem_body(status, code, detail, errors), **(extra or {})},
         status_code=status,
         media_type=PROBLEM_MEDIA_TYPE,
         headers=headers,
@@ -153,7 +167,7 @@ def _validation_handler(_: Request, exc: Exception) -> JSONResponse:
 def _problem_handler(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, ProblemError):
         return problem_response(500, "INTERNAL_ERROR")
-    return problem_response(exc.status, exc.code, exc.detail, exc.errors, exc.headers)
+    return problem_response(exc.status, exc.code, exc.detail, exc.errors, exc.headers, exc.extra)
 
 
 def _http_handler(_: Request, exc: Exception) -> JSONResponse:

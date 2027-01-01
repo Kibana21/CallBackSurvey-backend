@@ -19,11 +19,64 @@ pytestmark = pytest.mark.db
 
 
 def test_route_inventory_matches_contract() -> None:
-    """Implemented routes == CP-01 + CP-02 operations; later checkpoints stay unrouted."""
+    """Implemented routes == CP-01 + CP-02 + every CP-03 operation (AC-F004-053, AC-F005-030)."""
     app = create_app(make_settings())
     implemented = {(m.upper(), p) for p, item in app.openapi()["paths"].items() for m in item}
     contract = {(m, p) for m, p, _ in specs.operations("CP-01", "CP-02")}
-    assert implemented == contract
+    cp03 = {(m, p) for m, p, _ in specs.operations("CP-03")}
+    # Milestone 1 (CP-03B): programs, rule sets and reviews.
+    m1 = {
+        (m, p)
+        for m, p in cp03
+        if p.startswith(
+            (
+                "/api/v1/programs",
+                "/api/v1/program-versions",
+                "/api/v1/rule-set-versions",
+                "/api/v1/configuration-reviews",
+            )
+        )
+        and not p.endswith("/pending-case-reevaluations")
+    }
+    assert len(m1) == 33
+    # Milestone 2 (CP-03D/E): library modules, conversation styles and surveys.
+    m3_suffixes = ("/hold", "/hold/release", "/withdraw", "/affected-cases")
+    m2 = {
+        (m, p)
+        for m, p in cp03
+        if p.startswith(
+            (
+                "/api/v1/question-module",
+                "/api/v1/conversation-profile",
+                "/api/v1/surveys",
+                "/api/v1/survey-versions",
+            )
+        )
+        and not p.endswith(m3_suffixes)
+    }
+    by_type = {
+        prefix: sum(1 for _m, p in m2 if p.startswith(f"/api/v1/{prefix}"))
+        for prefix in ("question-module", "conversation-profile", "survey")
+    }
+    assert by_type == {"question-module": 18, "conversation-profile": 18, "survey": 19}
+    # Milestone 3 (CP-03G): hold, release, withdraw, affected cases, the simulator, case
+    # assignment, its decisions and detail, and the bulk re-check (AC-F005-030).
+    m3 = cp03 - m1 - m2
+    assert m3 == {
+        ("POST", "/api/v1/survey-versions/{version_id}/hold"),
+        ("POST", "/api/v1/survey-versions/{version_id}/hold/release"),
+        ("POST", "/api/v1/survey-versions/{version_id}/withdraw"),
+        ("GET", "/api/v1/survey-versions/{version_id}/affected-cases"),
+        ("POST", "/api/v1/assignment-simulations"),
+        ("POST", "/api/v1/callback-cases/{case_id}/assignment"),
+        ("GET", "/api/v1/callback-cases/{case_id}/assignment-decisions"),
+        ("GET", "/api/v1/callback-cases/{case_id}/assignment-decisions/{decision_id}"),
+        ("POST", "/api/v1/programs/{program_id}/pending-case-reevaluations"),
+    }
+    assert implemented == contract | cp03
+    # The routing picture is generated: nothing writes a graph (AC-F004-057).
+    assert not any(p.endswith("/graph") and m != "GET" for m, p in implemented)
+    assert not any("freeze" in p for _m, p in implemented)  # Submit is atomic (AC-F004-026)
     later = {(m, p) for m, p, _ in specs.operations("CP-05", "CP-06", "CP-08")}
     assert later
     assert not (implemented & later)

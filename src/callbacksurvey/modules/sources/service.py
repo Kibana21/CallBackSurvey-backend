@@ -388,3 +388,21 @@ async def set_status(
         ),
     )
     return _record(s, (await _grants(session, [s.id]))[s.id])
+
+
+async def program_is_granted(
+    session: AsyncSession, organisation_id: uuid.UUID, program_code: str, market_code: str
+) -> bool:
+    """True while any active source may submit requests for the program (retire check, CP-03)."""
+    row = await session.execute(
+        select(SourceProgramGrant.source_id)
+        .join(SourceSystem, SourceSystem.id == SourceProgramGrant.source_id)
+        .where(
+            SourceSystem.organisation_id == organisation_id,
+            SourceSystem.active.is_(True),
+            SourceProgramGrant.program_code == program_code,
+            SourceProgramGrant.market_code == market_code,
+        )
+        .limit(1)
+    )
+    return row.first() is not None

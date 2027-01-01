@@ -16,6 +16,9 @@ from callbacksurvey.core.dbtarget import (
 
 # Deletion order respects foreign keys. Catalogue tables (migration seed) are never touched.
 CLEANUP_TABLES = (
+    # CP-03 Milestone 3 (reference cases, assignments and survey versions)
+    "assignment_decisions",
+    "configuration_version_holds",
     # CP-02 (children first)
     "outbox_events",
     "case_events",
@@ -24,9 +27,19 @@ CLEANUP_TABLES = (
     "call_attempts",
     "callback_cases",
     "callback_requests",
+    # CP-03 governance (no foreign keys to the version tables)
+    "configuration_lifecycle_events",
+    "configuration_reviews",
+    "configuration_version_authors",
+    # CP-03 Milestone 2 (pins first; module and style versions after the surveys that pin them)
+    "survey_module_refs",
     "assignment_rule_versions",
     "survey_versions",
     "surveys",
+    "question_module_versions",
+    "question_modules",
+    "conversation_profile_versions",
+    "conversation_profiles",
     "program_versions",
     "programs",
     "source_program_grants",
@@ -43,6 +56,8 @@ CLEANUP_TABLES = (
 AUDIT_TRIGGER_TABLES = frozenset(
     {
         "audit_events",
+        "assignment_decisions",
+        "configuration_version_holds",
         # CP-02 append-only / immutable-version tables (same guarded handling as audit)
         "case_events",
         "case_assignments",
@@ -50,6 +65,12 @@ AUDIT_TRIGGER_TABLES = frozenset(
         "program_versions",
         "survey_versions",
         "assignment_rule_versions",
+        "configuration_lifecycle_events",
+        "configuration_reviews",
+        "configuration_version_authors",
+        "survey_module_refs",
+        "question_module_versions",
+        "conversation_profile_versions",
     }
 )
 

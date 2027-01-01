@@ -1,0 +1,153 @@
+{
+  "$comment": "SYNTHETIC local/test fixture set for CP-03 (F004 acceptance criteria, common preconditions). Documents are read from the specs repository (CALLBACKSURVEY_SPECS_PATH) and loaded through the authoring and lifecycle services: created, saved, submitted, approved and published like any other version, by two synthetic fixture actors. Nothing here is real customer configuration and nothing is inserted by migration. A fixture with a `revision` above 1 whose content has changed since it was first loaded is published again as a new version through the same lifecycle (never by editing a published version); pins in survey fixtures follow the live version of what they pin. The `selection` set (Milestone 3) adds calculated fields, survey selection rules with their test scenarios, and the modules and surveys they select.",
+  "market_code": "SG",
+  "publish_seeded_approved_program_versions": [
+    "POST_SALE_VERIFICATION"
+  ],
+  "profiles": [
+    {
+      "code": "STANDARD_CALLBACK",
+      "title": "Standard callback (synthetic)",
+      "file": "04-contracts/examples/cp03/profile.STANDARD_CALLBACK.v1.json",
+      "revision": 2
+    },
+    {
+      "code": "FOLLOW_UP_FRIENDLY",
+      "title": "Friendly follow-up (synthetic)",
+      "file": "04-contracts/examples/cp03/profile.FOLLOW_UP_FRIENDLY.v1.json",
+      "revision": 2
+    }
+  ],
+  "modules": [
+    {
+      "code": "GEN_OPENING",
+      "title": "Opening check (synthetic)",
+      "file": "04-contracts/examples/cp03/module.GEN_OPENING.v1.json",
+      "program": null
+    },
+    {
+      "code": "GEN_IDENTITY",
+      "title": "Customer identity verification (synthetic)",
+      "file": "04-contracts/examples/cp03/module.GEN_IDENTITY.v1.json",
+      "program": "POST_SALE_VERIFICATION"
+    },
+    {
+      "code": "PURCHASE_CONFIRMATION",
+      "title": "Purchase confirmation (synthetic)",
+      "file": "04-contracts/examples/cp03/module.PURCHASE_CONFIRMATION.v1.json",
+      "program": "POST_SALE_VERIFICATION"
+    },
+    {
+      "code": "PRODUCT_UNDERSTANDING",
+      "title": "Product understanding (synthetic)",
+      "file": "04-contracts/examples/cp03/module.PRODUCT_UNDERSTANDING.v1.json",
+      "program": "POST_SALE_VERIFICATION"
+    },
+    {
+      "code": "REPLACEMENT_DECLARATION",
+      "title": "Replacement declaration (synthetic)",
+      "file": "04-contracts/examples/cp03/module.REPLACEMENT_DECLARATION.v1.json",
+      "program": "POST_SALE_VERIFICATION"
+    },
+    {
+      "code": "SERVICE_SATISFACTION",
+      "title": "Service satisfaction (synthetic)",
+      "file": "04-contracts/examples/cp03/module.SERVICE_SATISFACTION.v1.json",
+      "program": null
+    },
+    {
+      "code": "SERVICE_IDENTITY",
+      "title": "Request-holder verification (synthetic)",
+      "file": "04-contracts/examples/cp03/module.SERVICE_IDENTITY.v1.json",
+      "program": "SERVICE_FOLLOW_UP",
+      "revision": 2
+    },
+    {
+      "code": "GEN_CONCLUSION",
+      "title": "Closing question (synthetic)",
+      "file": "04-contracts/examples/cp03/module.GEN_CONCLUSION.v1.json",
+      "program": null
+    }
+  ],
+  "surveys": [
+    {
+      "code": "PSV_GENERAL",
+      "title": "Post-sale verification — general (synthetic)",
+      "file": "04-contracts/examples/cp03/survey.PSV_GENERAL.draft.json",
+      "program": "POST_SALE_VERIFICATION",
+      "revision": 2
+    },
+    {
+      "code": "PSV_ILP_NFTF",
+      "title": "Post-sale verification — remote sale (synthetic)",
+      "file": "04-contracts/examples/cp03/survey.PSV_ILP_NFTF.draft.json",
+      "program": "POST_SALE_VERIFICATION",
+      "revision": 2
+    },
+    {
+      "code": "SFU_STANDARD",
+      "title": "Service follow-up — standard (synthetic)",
+      "file": "04-contracts/examples/cp03/survey.SFU_STANDARD.draft.json",
+      "program": "SERVICE_FOLLOW_UP",
+      "revision": 2
+    }
+  ],
+  "selection": {
+    "programs": [
+      {
+        "code": "POST_SALE_VERIFICATION",
+        "input_schema": "04-contracts/examples/cp03/POST_SALE_VERIFICATION.v3.input.schema.example.json",
+        "program_document": "04-contracts/examples/cp03/program-document.POST_SALE_VERIFICATION.json",
+        "rules": "04-contracts/examples/cp03/rules.POST_SALE_VERIFICATION.v2.json",
+        "scenarios": "04-contracts/examples/cp03/scenarios.POST_SALE_VERIFICATION.json"
+      },
+      {
+        "code": "SERVICE_FOLLOW_UP",
+        "input_schema": null,
+        "program_document": "04-contracts/examples/cp03/program-document.SERVICE_FOLLOW_UP.json",
+        "rules": "04-contracts/examples/cp03/rules.SERVICE_FOLLOW_UP.v2.json",
+        "scenarios": "04-contracts/examples/cp03/scenarios.SERVICE_FOLLOW_UP.json"
+      }
+    ],
+    "modules": [
+      {
+        "code": "ILP_UNDERSTANDING",
+        "title": "Investment-linked plan questions (synthetic)",
+        "file": "04-contracts/examples/cp03/module.ILP_UNDERSTANDING.v1.json",
+        "program": "POST_SALE_VERIFICATION"
+      },
+      {
+        "code": "ENHANCED_VERIFICATION",
+        "title": "Enhanced verification questions (synthetic)",
+        "file": "04-contracts/examples/cp03/module.ENHANCED_VERIFICATION.v1.json",
+        "program": "POST_SALE_VERIFICATION"
+      },
+      {
+        "code": "SERVICE_ESCALATION",
+        "title": "Priority follow-up questions (synthetic)",
+        "file": "04-contracts/examples/cp03/module.SERVICE_ESCALATION.v1.json",
+        "program": "SERVICE_FOLLOW_UP"
+      }
+    ],
+    "surveys": [
+      {
+        "code": "PSV_ENHANCED",
+        "title": "Post-sale verification — enhanced (synthetic)",
+        "file": "04-contracts/examples/cp03/survey.PSV_ENHANCED.draft.json",
+        "program": "POST_SALE_VERIFICATION"
+      },
+      {
+        "code": "PSV_DETAILED",
+        "title": "Post-sale verification — detailed (synthetic)",
+        "file": "04-contracts/examples/cp03/survey.PSV_DETAILED.draft.json",
+        "program": "POST_SALE_VERIFICATION"
+      },
+      {
+        "code": "SFU_PRIORITY",
+        "title": "Service follow-up — priority (synthetic)",
+        "file": "04-contracts/examples/cp03/survey.SFU_PRIORITY.draft.json",
+        "program": "SERVICE_FOLLOW_UP"
+      }
+    ]
+  }
+}

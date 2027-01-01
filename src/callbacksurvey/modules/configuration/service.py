@@ -14,7 +14,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from callbacksurvey.core.errors import ProblemError
 from callbacksurvey.modules.configuration.models import (
     AssignmentRuleVersion,
     Program,
@@ -25,6 +24,7 @@ from callbacksurvey.modules.configuration.models import (
 from callbacksurvey.modules.configuration.schema import (
     ConfigSchemaInvalidError,
     classification_map,
+    ordered_schema,
     sha256_jcs,
     validate_program_schema,
     validate_rule_document,
@@ -71,12 +71,12 @@ class ResolvedAssignment:
     survey_code: str
     assignment_rule_version_id: uuid.UUID
     configuration_hash: str
-    basis: str  # DEFAULT_SURVEY | REQUESTED_SURVEY
+    basis: str  # DEFAULT_SURVEY | REQUESTED_SURVEY | RULE_MATCH | MANUAL_SELECTION
 
 
 @dataclass(frozen=True)
 class PendingAssignment:
-    reason: str  # NO_DEFAULT_SURVEY | NO_ACTIVE_SURVEY_VERSION
+    reason: str  # a pending reason code (configuration-authoring.md §13)
 
 
 def _pv_record(pv: ProgramVersion, p: Program) -> ProgramVersionRecord:
@@ -90,7 +90,8 @@ def _pv_record(pv: ProgramVersion, p: Program) -> ProgramVersionRecord:
         state=pv.state,
         test_only=pv.test_only,
         manual_intake_allowed=pv.manual_intake_allowed,
-        input_schema=pv.input_schema,
+        # Served in the order the program's authors chose (stored in the program document).
+        input_schema=ordered_schema(pv.input_schema, pv.program_document.get("field_order")),
         input_schema_hash=pv.input_schema_hash,
         content_hash=pv.content_hash,
     )
@@ -191,6 +192,7 @@ async def ensure_survey(
         organisation_id=organisation_id,
         survey_code=survey_code,
         market_code=market_code,
+        title=survey_code,  # replaced by the first version's title
     )
     session.add(s)
     await session.flush()
@@ -210,6 +212,8 @@ async def load_survey_placeholder(
     s = await session.get(Survey, survey_id)
     if s is None:
         raise ConfigSchemaInvalidError("unknown survey")
+    if s.title == s.survey_code:
+        s.title = title
     sv = SurveyVersion(
         id=uuid.uuid4(),
         survey_id=survey_id,
@@ -363,61 +367,4 @@ async def get_survey_version(
         sv.state,
         sv.content_hash,
         sv.definition_document is not None,
-    )
-
-
-async def resolve_assignment(
-    session: AsyncSession,
-    organisation_id: uuid.UUID,
-    pv: ProgramVersionRecord,
-    requested_survey_code: str | None,
-) -> ResolvedAssignment | PendingAssignment:
-    """F002 spec resolution rules. Raises 422 for a survey code outside the allow-list."""
-    rule = (
-        await session.execute(
-            select(AssignmentRuleVersion).where(
-                AssignmentRuleVersion.program_version_id == pv.id,
-                AssignmentRuleVersion.state == "ACTIVE",
-            )
-        )
-    ).scalar_one_or_none()
-    allowed: list[str] = list(rule.rule_document["allowed_survey_codes"]) if rule else []
-    if requested_survey_code is not None and requested_survey_code not in allowed:
-        raise ProblemError(
-            422,
-            "VALIDATION_FAILED",
-            errors=[{"pointer": "/survey_code", "code": "survey_not_permitted"}],
-        )
-    if rule is None:
-        return PendingAssignment("NO_DEFAULT_SURVEY")
-    target = requested_survey_code or rule.rule_document.get("default_survey_code")
-    if target is None:
-        return PendingAssignment("NO_DEFAULT_SURVEY")
-    row = (
-        await session.execute(
-            select(SurveyVersion)
-            .join(Survey, Survey.id == SurveyVersion.survey_id)
-            .where(
-                Survey.organisation_id == organisation_id,
-                Survey.survey_code == target,
-                Survey.market_code == pv.market_code,
-                SurveyVersion.state == "ACTIVE",
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        return PendingAssignment("NO_ACTIVE_SURVEY_VERSION")
-    return ResolvedAssignment(
-        program_version_id=pv.id,
-        survey_version_id=row.id,
-        survey_code=target,
-        assignment_rule_version_id=rule.id,
-        configuration_hash=sha256_jcs(
-            {
-                "program_version_hash": pv.content_hash,
-                "survey_version_hash": row.content_hash,
-                "rule_version_hash": rule.content_hash,
-            }
-        ),
-        basis="REQUESTED_SURVEY" if requested_survey_code else "DEFAULT_SURVEY",
     )

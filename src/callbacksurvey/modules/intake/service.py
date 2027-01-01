@@ -5,9 +5,11 @@
 3. keyed fingerprint (ADR-018);
 4. replay: (source, external reference) found -> compare with the original hash key id;
    identical -> original receipt, conflicting -> 409; never re-validated against newer versions;
-5. new: synthetic/test-only match, ACTIVE program version schema validation, assignment;
+5. new: synthetic/test-only match, ACTIVE program version schema validation, calculated
+   fields and the published survey selection rules (one deterministic evaluation);
 6. one unit of work: request (ON CONFLICT DO NOTHING) -> case/snapshot/assignment/events/outbox
-   -> audit (last). A concurrent twin that lost the insert race continues at step 4.
+   -> assignment decision -> audit (last). A concurrent twin that lost the insert race
+   continues at step 4.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from callbacksurvey.core.crypto import Keyring
 from callbacksurvey.core.db import Database
 from callbacksurvey.core.errors import ProblemError
+from callbacksurvey.modules.assignment import service as selection
 from callbacksurvey.modules.audit.writer import AuditEntry, AuditWriter
 from callbacksurvey.modules.cases import service as cases
 from callbacksurvey.modules.configuration import service as configuration
@@ -191,7 +194,18 @@ async def submit(
         errors = validate_variables(pv.input_schema, env.variables)
         if errors:
             raise ProblemError(422, "VALIDATION_FAILED", errors=errors)
-        assignment = await configuration.resolve_assignment(s, organisation_id, pv, env.survey_code)
+        # Calculated fields and the published selection rules are evaluated here, once. A
+        # replay never re-evaluates: it returns the decision already stored.
+        evaluation = await selection.evaluate(
+            s,
+            organisation_id,
+            pv.id,
+            env.variables,
+            is_synthetic=source.is_synthetic,
+            requested_survey_code=env.survey_code,
+        )
+        selection.reject_if_not_permitted(evaluation)
+        assignment = evaluation.resolved
 
     fingerprint = keyring.fingerprint(env.fingerprint_fields())
     raced = False
@@ -234,6 +248,21 @@ async def submit(
                 now=now,
                 checkpoint=faults.point,
             )
+            pinned = await cases.current_assignment(s, case.id)
+            await selection.record(
+                s,
+                organisation_id=organisation_id,
+                case_id=case.id,
+                trigger="INTAKE",
+                evaluation=evaluation,
+                actor_type="SYSTEM",
+                actor_ref="system:intake",
+                reason_code=None,
+                assignment_id=pinned.id if pinned else None,
+                correlation_id=correlation_id,
+                now=now,
+            )
+            faults.point("after_decision")
             await writer.append(
                 s,
                 AuditEntry(
