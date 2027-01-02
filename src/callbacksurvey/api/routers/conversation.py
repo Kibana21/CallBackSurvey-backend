@@ -47,10 +47,12 @@ from callbacksurvey.modules.configuration import lifecycle
 from callbacksurvey.modules.configuration.lifecycle import SURVEY
 from callbacksurvey.modules.configuration.models import (
     AssignmentRuleVersion,
+    Program,
     ProgramVersion,
     Survey,
     SurveyVersion,
 )
+from callbacksurvey.modules.configuration.schema import validate_variables
 from callbacksurvey.modules.conversation import context as contexts
 from callbacksurvey.modules.conversation import engine as engines
 from callbacksurvey.modules.conversation import interface, service, views
@@ -63,9 +65,11 @@ TEST, FLOW, ADVANCED = "call.test", "survey.read", "config.admin"
 STATE_LABELS = {
     "DRAFT": "Draft",
     "STAGING": "Draft",
-    "PENDING_APPROVAL": "Waiting for approval",
+    "PENDING_APPROVAL": "Awaiting approval",
     "APPROVED": "Approved",
-    "ACTIVE": "Live",
+    # "Published", not "Live": the Playground never suggests that a published synthetic survey
+    # may be used for calls to customers (owner direction, Milestone 3 closure).
+    "ACTIVE": "Published",
     "SUPERSEDED": "Replaced",
     "REJECTED": "Rejected",
     "WITHDRAWN": "Withdrawn",
@@ -131,6 +135,9 @@ async def _survey_of(session: Any, ctx: AuthzContext, run: SurveyRun) -> tuple[A
 
 async def _survey_info(session: Any, version: SurveyVersion) -> dict[str, Any]:
     return {
+        # For links only (the survey in Survey Studio, its conversation flow): never displayed.
+        "survey_id": str(version.survey_id),
+        "survey_version_id": str(version.id),
         "title": version.title,
         "version_no": version.version_no,
         "status_label": STATE_LABELS.get(version.state, "Draft"),
@@ -178,6 +185,12 @@ async def _turn(
         happened=happened,
     )
     out["flow_path"] = views.path(loaded.engine, loaded.state)
+    out["customer"] = {
+        "label": await _customer_label(rc.session, loaded.run.program_version_id, loaded.variables)
+    }
+    # The conversation so far, rebuilt by the engine from the run's own recorded actions: a
+    # reloaded page shows it without having remembered anything.
+    out["transcript"] = views.transcript(loaded.engine, await service.recorded_actions(rc, loaded))
     out["version_unavailable_during_run"] = bool(loaded.run.version_unavailable_during_run)
     return out
 
@@ -214,6 +227,9 @@ async def list_conversation_tests(
             ending = None
             if run.end_reason is not None:
                 ending = views.END_LABELS.get(run.end_reason, "Ended")
+            # The caller's own tests only (`created_by` above), so the customer's name is the
+            # caller's own choice. A label, never a value of the record.
+            variables = (await service.load(rc, run.id)).variables
             items.append(
                 {
                     "test_id": run.id,
@@ -221,8 +237,13 @@ async def list_conversation_tests(
                         "title": version.title if version else "",
                         "version_no": version.version_no if version else 0,
                     },
+                    "customer": {
+                        "label": await _customer_label(s, run.program_version_id, variables)
+                    },
                     "started_at": run.started_at,
+                    "ended_at": run.ended_at,
                     "ended": run.ended_at is not None,
+                    "completed": run.end_reason == "COMPLETED" if run.end_reason else None,
                     "how_it_ended_label": ending,
                 }
             )
@@ -233,8 +254,9 @@ async def list_conversation_tests(
     return _ok({"items": items, "next_cursor": next_cursor})
 
 
-async def _saved_example(session: Any, program_version_id: uuid.UUID, example_id: str) -> Any:
-    """A synthetic customer saved as a test example of the program's live survey selection."""
+async def _examples(session: Any, program_version_id: uuid.UUID) -> list[dict[str, Any]]:
+    """The synthetic customers saved as test examples of the program's live survey selection.
+    The one existing store of saved examples; nothing else is read."""
     rules = (
         await session.execute(
             select(AssignmentRuleVersion).where(
@@ -243,16 +265,168 @@ async def _saved_example(session: Any, program_version_id: uuid.UUID, example_id
             )
         )
     ).scalar_one_or_none()
-    for scenario in (rules.test_scenarios if rules is not None else None) or []:
-        if scenario.get("scenario_id") == example_id and isinstance(
-            scenario.get("variables"), dict
-        ):
+    return [
+        scenario
+        for scenario in (rules.test_scenarios if rules is not None else None) or []
+        if scenario.get("scenario_id") and isinstance(scenario.get("variables"), dict)
+    ]
+
+
+async def _saved_example(session: Any, program_version_id: uuid.UUID, example_id: str) -> Any:
+    """A synthetic customer saved as a test example of the program's live survey selection."""
+    for scenario in await _examples(session, program_version_id):
+        if scenario["scenario_id"] == example_id:
             return scenario["variables"]
     raise ProblemError(
         422,
         "VALIDATION_FAILED",
         errors=[{"pointer": "/customer/saved_example_id", "code": "unknown_example"}],
     )
+
+
+async def _customer_label(session: Any, program_version_id: uuid.UUID, variables: Any) -> str:
+    """How the synthetic customer of a test is named for the tester: the saved example's own
+    name when the record is one, otherwise that it was entered for the test. No value."""
+    for scenario in await _examples(session, program_version_id):
+        if scenario["variables"] == variables:
+            return str(scenario.get("name") or "Saved example")
+    return "Entered for this test"
+
+
+async def _program_version(
+    session: Any, ctx: AuthzContext, version: SurveyVersion, program_version_id: uuid.UUID | None
+) -> ProgramVersion:
+    if program_version_id is None:
+        return await interface.default_program_version(session, ctx.org.organisation_id, version)
+    found = await session.get(ProgramVersion, program_version_id)
+    program = await session.get(Program, found.program_id) if found is not None else None
+    if found is None or program is None or program.organisation_id != ctx.org.organisation_id:
+        raise ProblemError(
+            422,
+            "VALIDATION_FAILED",
+            errors=[{"pointer": "/program_version_id", "code": "unknown_version"}],
+        )
+    return found  # type: ignore[no-any-return]
+
+
+PREVIEW_CLASSES = ("INTERNAL", "CONFIDENTIAL")
+PREVIEW_LIMIT = 6
+
+
+def _preview(schema: Any, variables: Any, hidden: set[str], first: list[str]) -> list[Any]:
+    """A few labelled values of a saved synthetic customer, so a tester can tell the examples
+    apart. Never a personal field, a field a verification question is checked against, or a
+    field the survey keeps to the backend; fields the survey reads come first."""
+    rows: list[tuple[int, dict[str, str]]] = []
+
+    def walk(node: Any, value: Any, pointer: str) -> None:
+        kind = node.get("type")
+        if kind == "object" and isinstance(value, dict):
+            for key, child in node.get("properties", {}).items():
+                if key in value:
+                    walk(child, value[key], f"{pointer}/{key}")
+            return
+        leaf = node.get("items", {}) if kind == "array" else node
+        if kind == "array" and (leaf.get("type") == "object" or not isinstance(value, list)):
+            return
+        fact = f"input:{pointer}"
+        if leaf.get("x-classification") not in PREVIEW_CLASSES or fact in hidden:
+            return
+        # `kind` says how the stored value may be presented (a date as a date, a number as a
+        # number). The value itself is unchanged: zero, No and an empty list are shown as such
+        # and a value that was not provided is simply absent, never turned into No or 0.
+        if isinstance(value, bool):
+            shown, presented = ("Yes" if value else "No"), "YES_NO"
+        elif isinstance(value, list):
+            shown, presented = ", ".join(str(v) for v in value), "LIST"
+        elif leaf.get("format") in ("date", "date-time"):
+            shown = str(value)
+            presented = "DATE" if leaf["format"] == "date" else "DATE_TIME"
+        elif isinstance(value, int | float) or leaf.get("x-value-type") == "decimal":
+            shown, presented = str(value), "NUMBER"
+        else:
+            shown, presented = str(value), "TEXT"
+        if shown or presented == "LIST":
+            rank = first.index(fact) if fact in first else len(first)
+            rows.append(
+                (
+                    rank,
+                    {
+                        "label": str(node.get("title") or "Detail"),
+                        "value": shown[:80],
+                        "kind": presented,
+                    },
+                )
+            )
+
+    walk(schema, variables, "")
+    rows.sort(key=lambda r: r[0])
+    return [row for _rank, row in rows[:PREVIEW_LIMIT]]
+
+
+@router.get("/api/v1/survey-versions/{version_id}/test-customers")
+async def list_survey_test_customers(
+    request: Request,
+    version_id: uuid.UUID,
+    db: DbDep,
+    ctx: AuthzContext = require(TEST),
+    program_version_id: Annotated[uuid.UUID | None, Query()] = None,
+) -> Any:
+    """The saved synthetic customers a tester can choose for this survey version: the test
+    examples of the live survey selection of the program version the survey is run with, and
+    only those that fit that program version's customer fields. Read only. Names and a few
+    permitted values; never a real case, another program's data or a verification value
+    (owner decision M2-F2)."""
+    await shared._visible(request, db, ctx, SURVEY, version_id, TEST)
+    async with db.unit_of_work() as s:
+        version = await s.get(SurveyVersion, version_id)
+        assert version is not None  # noqa: S101 - just checked
+        survey = await s.get(Survey, version.survey_id)
+        program_version = await _program_version(s, ctx, version, program_version_id)
+        program = await s.get(Program, program_version.program_id)
+        if survey is None or program is None:
+            raise ProblemError(404, "NOT_FOUND")
+        stored = await interface.workflow_snapshot(
+            s,
+            ctx.org.organisation_id,
+            version_id,
+            program_version.id,
+            now=request.app.state.clock.now(),
+            specs_path=request.app.state.settings.callbacksurvey_specs_path,
+        )
+        fields = stored.document["fields"]
+        hidden = {
+            str(f["fact"])
+            for f in fields
+            if "COMPARISON" in f.get("used_for", []) or f.get("exposure") == "BACKEND_ONLY"
+        }
+        first = [str(f["fact"]) for f in fields if str(f["fact"]) not in hidden]
+        items = []
+        for scenario in await _examples(s, program_version.id):
+            variables = scenario["variables"]
+            if validate_variables(program_version.input_schema, variables):
+                continue  # written for other customer fields: not usable with this version
+            expected = scenario.get("expected") or {}
+            items.append(
+                {
+                    "saved_example_id": str(scenario["scenario_id"]),
+                    "label": str(scenario.get("name") or "Saved example"),
+                    "selects_this_survey": expected.get("survey_code") == survey.survey_code,
+                    "preview": _preview(program_version.input_schema, variables, hidden, first),
+                }
+            )
+        items.sort(key=lambda i: not i["selects_this_survey"])
+        return _ok(
+            {
+                "survey": await _survey_info(s, version),
+                "program": {
+                    "title": program.title,
+                    "program_version_id": program_version.id,
+                    "version_no": program_version.version_no,
+                },
+                "items": items,
+            }
+        )
 
 
 @router.post(BASE)
@@ -272,21 +446,24 @@ async def start_conversation_test(
         rc = _rc(request, ctx, s)
         version = await s.get(SurveyVersion, body.survey_version_id)
         assert version is not None  # noqa: S101 - just checked
-        if body.program_version_id is None:
-            program_version = await interface.default_program_version(
-                s, ctx.org.organisation_id, version
-            )
-        else:
-            found = await s.get(ProgramVersion, body.program_version_id)
-            if found is None:
+        program_version = await _program_version(s, ctx, version, body.program_version_id)
+        variables = body.customer.variables
+        if body.customer.same_as_test_id is not None:
+            # Repeat a test with the same synthetic customer: only from the caller's own test.
+            earlier = await s.get(SurveyRun, body.customer.same_as_test_id)
+            if (
+                earlier is None
+                or earlier.organisation_id != ctx.org.organisation_id
+                or earlier.run_kind != "PLAYGROUND"
+                or earlier.created_by != ctx.principal.actor_ref
+            ):
                 raise ProblemError(
                     422,
                     "VALIDATION_FAILED",
-                    errors=[{"pointer": "/program_version_id", "code": "unknown_version"}],
+                    errors=[{"pointer": "/customer/same_as_test_id", "code": "unknown_test"}],
                 )
-            program_version = found
-        variables = body.customer.variables
-        if variables is None:
+            variables = (await service.load(rc, earlier.id)).variables
+        elif variables is None:
             variables = await _saved_example(
                 s, program_version.id, str(body.customer.saved_example_id)
             )
@@ -424,7 +601,13 @@ async def get_conversation_test_summary(
             str(test_id),
             {"run_id": str(test_id), "view": "SUMMARY"},
         )
-        return _ok(views.summary(loaded.engine, loaded.state, loaded.values))
+        out = views.summary(
+            loaded.engine, loaded.state, loaded.values, await service.revisions(rc, test_id)
+        )
+        out["customer"] = {
+            "label": await _customer_label(s, loaded.run.program_version_id, loaded.variables)
+        }
+        return _ok(out)
 
 
 # ----------------------------------------------------------------------------- Flow tier

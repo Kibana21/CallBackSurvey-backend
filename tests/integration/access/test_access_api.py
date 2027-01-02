@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import text
 
 from callbacksurvey.core.db import Database
-from callbacksurvey.modules.access import seed_v1
+from callbacksurvey.modules.access import catalogue_amendments, seed_v1
 from callbacksurvey.modules.access.synthetic_seed import seed_synthetic
 from tests.support import specs, tokens
 
@@ -84,6 +84,13 @@ async def test_catalogue_db_matches_seed(seeded: httpx.AsyncClient) -> None:
     assert got == set(seed_v1.ROLE_PERMISSIONS)
     perms = (await seeded.get("/api/v1/access/permissions", headers=AUDITOR)).json()["items"]
     assert len(perms) == 37
+    # The database holds the catalogue as it stands: v1 with its amendments (migration 0014).
+    assert {(p["code"], p["description"], p["enforced_from_checkpoint"]) for p in perms} == set(
+        catalogue_amendments.permissions()
+    )
+    call_test = next(p for p in perms if p["code"] == "call.test")
+    assert call_test["description"].startswith("Start or stop authorised synthetic test conv")
+    assert call_test["enforced_from_checkpoint"] == "CP-04"
     assert [s["id"] for s in roles["sod_rules"]] == ["SOD-001", "SOD-002", "SOD-003", "SOD-004"]
 
 

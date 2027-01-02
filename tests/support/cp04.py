@@ -342,6 +342,7 @@ async def run_context(database: Any, settings: Any, session: Any, now: Any) -> A
         writer=writer,
         now=now,
         keyring=Keyring.from_settings(settings),
+        specs_path=settings.callbacksurvey_specs_path,  # needed only when a draft is run
     )
 
 

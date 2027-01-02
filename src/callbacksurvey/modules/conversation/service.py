@@ -941,13 +941,10 @@ async def revisions(ctx: RunContext, run_id: uuid.UUID) -> list[dict[str, Any]]:
     return out
 
 
-async def replay(ctx: RunContext, run_id: uuid.UUID) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Rebuild the run from its event log alone: start again and apply every recorded action in
-    order. Returns (state, values); equal to what is stored when the log is complete."""
-    loaded = await load(ctx, run_id)
-    out = loaded.engine.start()
-    state, values = out.state, out.values
-    for e in await events(ctx, run_id):
+async def recorded_actions(ctx: RunContext, loaded: Loaded) -> list[dict[str, Any]]:
+    """Every action recorded for the run, in order, exactly as it was sent (decrypted)."""
+    out: list[dict[str, Any]] = []
+    for e in await events(ctx, loaded.run.id):
         if e.event_type not in ACTION_EVENTS or e.details.get("service_level"):
             continue
         if e.event_type == "CHANNEL_EVENT_RECEIVED":
@@ -958,6 +955,17 @@ async def replay(ctx: RunContext, run_id: uuid.UUID) -> tuple[dict[str, Any], di
             continue
         else:
             action = _open(loaded.run, loaded.dek, f"event:{e.seq}", e.protected_details)["action"]
+        out.append(action)
+    return out
+
+
+async def replay(ctx: RunContext, run_id: uuid.UUID) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Rebuild the run from its event log alone: start again and apply every recorded action in
+    order. Returns (state, values); equal to what is stored when the log is complete."""
+    loaded = await load(ctx, run_id)
+    out = loaded.engine.start()
+    state, values = out.state, out.values
+    for action in await recorded_actions(ctx, loaded):
         out = loaded.engine.apply(state, values, action)
         state, values = out.state, out.values
     return state, values

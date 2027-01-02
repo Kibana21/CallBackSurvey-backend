@@ -575,6 +575,10 @@ def _words(value: Any) -> str:
         return ", ".join(_words(v) for v in value)
     text = str(value)
     if re.fullmatch(r"[A-Z0-9_]+", text) and not text.isdigit():
+        # A short code without a separator is an abbreviation (a product or channel code):
+        # it is shown as it is written, not turned into a word.
+        if "_" not in text and len(text) <= 5:
+            return text
         return text.replace("_", " ").capitalize()
     return text
 
@@ -637,6 +641,9 @@ class _Outline:
         # No transfer happens in CP-04: a request for a person is recorded, nothing more.
         if state["ending"]["outcome"] == "HANDOFF":
             return "Ended: human assistance requested"
+        if state["id"] == "end:END_REFUSED":
+            # Worded apart from "not a good time", which is unavailability (M2-F4).
+            return "Ended: customer declined to continue"
         return str(state["title"])
 
     def _ending(self, target: str) -> str | None:
@@ -659,6 +666,8 @@ class _Outline:
     def question(self, q: dict[str, Any]) -> dict[str, Any]:
         item: dict[str, Any] = {
             "kind": "QUESTION",
+            # Opaque and version-scoped: for marking the path of a test. Never displayed.
+            "ref": q["alias"],
             "title": q["title"],
             "mandatory": bool(q.get("mandatory")),
             "answer": self._answer(q),
@@ -672,19 +681,23 @@ class _Outline:
                 continue
             target = self.view.by_id[t["to"]]
             ending = self._ending(t["to"])
-            branches.append(
-                {
-                    "when": t.get("label") or self.sentence(t.get("when")),
-                    "goes_to": ending or str(target["title"]),
-                }
-            )
+            branch = {
+                "when": t.get("label") or self.sentence(t.get("when")),
+                "goes_to": ending or str(target["title"]),
+                "ends": ending is not None,
+            }
+            if ending is None and target["type"] == "question":
+                branch["goes_to_ref"] = str(target["alias"])
+            elif ending is None and target["type"] == "section_entry":
+                branch["goes_to_section_ref"] = str(target["section"])
+            branches.append(branch)
         if branches:
             item["branches"] = branches
         decline = q.get("on_decline")
         if decline and decline != "CONTINUE":
             item["if_declined"] = {
                 "END_UNVERIFIABLE": "Ends: could not be verified",
-                "END_REFUSED": "Ends: customer declined",
+                "END_REFUSED": "Ends: customer declined to continue",
                 "HANDOFF": "Human assistance requested",
             }.get(str(decline), _words(decline))
         return item
@@ -722,12 +735,14 @@ class _Outline:
                         "kind": "CHECK",
                         "title": "Agrees to continue?",
                         "note": "Checked by the platform",
-                        "otherwise": "Ends: customer declined. Not a good time: ends politely",
+                        "otherwise": "Ends: customer declined to continue. "
+                        "Not a good time: ends politely",
                     }
                 )
             elif kind == "section_entry":
                 current = {
                     "kind": "SECTION",
+                    "ref": str(s["section"]),
                     "title": self.view.section_titles.get(s["section"], s["title"]),
                     "when": self.when(s.get("applicable_if")),
                     "questions": 0,
@@ -782,8 +797,9 @@ class _Outline:
 
 def render_outline(snapshot: dict[str, Any]) -> dict[str, Any]:
     """The conversation flow for business readers: titles, sentences and counts. No state id,
-    alias, hash, expression, snapshot JSON, prompt text or customer value. The same for every
-    customer."""
+    hash, expression, snapshot JSON, prompt text or customer value. The same for every
+    customer. Each section and question carries an opaque `ref` (its version-scoped alias) so a
+    page can mark the path of a test without matching titles; it is never displayed."""
     return _Outline(snapshot).build()
 
 

@@ -14,7 +14,9 @@ from callbacksurvey.api.schemas import Strict
 DeliveryMode = Literal["STEP_BY_STEP", "FULL_WORKFLOW", "HYBRID"]
 TurnToken = Annotated[str, StringConstraints(pattern=r"^t-[0-9]{4,9}$")]
 Alias = Annotated[str, StringConstraints(pattern=r"^s[0-9]{3}$")]
-ReplyKind = Literal["ANSWER", "TEXT", "DECLINE", "UNCLEAR", "EVENT", "CONFIRM", "CORRECTION"]
+ReplyKind = Literal[
+    "ANSWER", "TEXT", "DECLINE", "UNCLEAR", "EVENT", "CONFIRM", "CORRECTION", "ON_FILE"
+]
 ReplyEvent = Literal[
     "WRONG_NUMBER",
     "NOT_AVAILABLE",
@@ -37,15 +39,19 @@ AnswerValue = (
 
 
 class TestCustomer(Strict):
-    """A synthetic customer: the record itself, or one saved as a survey-selection example."""
+    """A synthetic customer: the record itself, one saved as a survey-selection example, or the
+    customer of an earlier test of the caller's own (so a test can be repeated without entering
+    anything again)."""
 
     variables: dict[str, Any] | None = None
     saved_example_id: Annotated[str, StringConstraints(min_length=1, max_length=64)] | None = None
+    same_as_test_id: uuid.UUID | None = None
 
     @model_validator(mode="after")
     def exactly_one(self) -> TestCustomer:
-        if (self.variables is None) == (self.saved_example_id is None):
-            raise ValueError("give variables or saved_example_id, not both")
+        given = [self.variables, self.saved_example_id, self.same_as_test_id]
+        if sum(1 for g in given if g is not None) != 1:
+            raise ValueError("give exactly one of variables, saved_example_id, same_as_test_id")
         return self
 
 
@@ -73,10 +79,18 @@ class Reply(Strict):
 
     @model_validator(mode="after")
     def members_fit_kind(self) -> Reply:
-        needs = {"ANSWER": "value", "TEXT": "text", "EVENT": "event", "CONFIRM": "value"}
+        needs = {
+            "ANSWER": "value",
+            "TEXT": "text",
+            "EVENT": "event",
+            "CONFIRM": "value",
+            "ON_FILE": "value",
+        }
         member = needs.get(self.kind)
         if member is not None and getattr(self, member) is None:
             raise ValueError(f"{member} is required for this kind of reply")
+        if self.kind == "ON_FILE" and not isinstance(self.value, bool):
+            raise ValueError("value must be true (the answer on file) or false (another answer)")
         if self.kind == "CORRECTION" and (self.ref is None or self.value is None):
             raise ValueError("ref and value are required for a correction")
         return self

@@ -930,7 +930,7 @@ async def survey_graph(ctx: Context, loc: Located) -> dict[str, Any]:
         "stored": loc.version.state != "DRAFT",
         "start_node_id": graphs.START,
         "nodes": graphs.api_nodes(g),
-        "edges": graphs.api_edges(g),
+        "edges": graphs.display_edges(g),
         "path_summary": graphs.path_summary(g),
     }
 

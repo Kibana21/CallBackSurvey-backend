@@ -687,7 +687,7 @@ class _Compiler:
                 if e.label:
                     t["label"] = e.label
                 t["to"] = e.target
-                if e.kind == "ROUTE" and node.stage == "OPENING" and e.target == "end:END_REFUSED":
+                if graphs.is_unavailability_route(node.stage, e.kind, e.target):
                     # Owner decision Q4-6: an answer to an opening question that ends the
                     # conversation (it is not a good time, the customer cannot talk) is
                     # unavailability, not a refusal. Authors have no separate ending for it, so

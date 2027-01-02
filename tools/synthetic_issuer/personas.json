@@ -58,6 +58,20 @@
     "description": "Callback cases and manual intake \u00b7 market SG"
   },
   {
+    "key": "standards-compliance",
+    "sub": "synthetic:standards-compliance",
+    "name": "Synthetic Standards and Compliance Officer",
+    "groups": [],
+    "description": "Conversation tests and conversation flow for Standards and Compliance: Compliance Reviewer and Survey Checker \u00b7 market SG"
+  },
+  {
+    "key": "technical-tester",
+    "sub": "synthetic:technical-tester",
+    "name": "Synthetic Technical Tester",
+    "groups": [],
+    "description": "Conversation tests with advanced inspection: Platform Admin and Operations Officer \u00b7 market SG"
+  },
+  {
     "key": "no-roles",
     "sub": "synthetic:no-roles",
     "name": "Synthetic No Roles",

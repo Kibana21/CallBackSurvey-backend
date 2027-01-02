@@ -414,9 +414,32 @@ def test_the_business_outline_has_titles_and_sentences_only(code: str) -> None:
     """AC-F006-064 (backend part): no identifier, alias, hash, expression or customer value."""
     c = cp04.compiled(code)
     outline = contexts.render_outline(c.snapshot)
-    text = json.dumps(outline, ensure_ascii=False) + contexts.render_outline_text(outline)
+    # The opaque `ref` of a section or question (Milestone 3 closure: the path of a test is
+    # marked by it, never by title) is the only place an alias may appear. Everything a person
+    # reads, and the whole text form, is checked without those members.
+    ref_members = ("ref", "goes_to_ref", "goes_to_section_ref")
+
+    def readable(node: object) -> object:
+        if isinstance(node, dict):
+            return {k: readable(v) for k, v in node.items() if k not in ref_members}
+        return [readable(v) for v in node] if isinstance(node, list) else node
+
+    as_text = contexts.render_outline_text(outline)
+    text = json.dumps(readable(outline), ensure_ascii=False) + as_text
     assert leaks(outline, c.snapshot) == []
     assert not [s["alias"] for s in c.snapshot["states"] if f'"{s["alias"]}"' in text]
+    assert not [s["alias"] for s in c.snapshot["states"] if s["alias"] in as_text.split()]
+    # Every question carries its own alias as `ref`, each exactly once, whatever its title.
+    aliases = [s["alias"] for s in c.snapshot["states"] if s["type"] == "question"]
+    refs = [
+        q["ref"]
+        for s in outline["steps"]
+        if s["kind"] == "SECTION"
+        for q in s["steps"]
+        if q["kind"] == "QUESTION"
+    ]
+    assert sorted(refs) == sorted(aliases)
+    assert len(set(refs)) == len(refs)
     assert c.snapshot["integrity"]["snapshot_hash"] not in text
     for word in ('"op"', '"fact"', "is_true", "answer:s", "STEP_BY_STEP", "snapshot"):
         assert word not in text
@@ -425,7 +448,7 @@ def test_the_business_outline_has_titles_and_sentences_only(code: str) -> None:
     assert [t for t in titles if t not in listed] == []  # every question, by title
     assert "Ended: human assistance requested" in outline["endings"]  # no transfer is implied
     assert "Ended: not a good time" in outline["endings"]
-    assert "Ended: customer declined" in outline["endings"]  # and the two stay distinct
+    assert "Ended: customer declined to continue" in outline["endings"]  # and the two stay distinct
     assert not [v for v in values_of(CUSTOMERS[code]) if v in text]
 
 
@@ -439,7 +462,9 @@ def test_the_outline_reads_as_sentences() -> None:
         '"Satisfaction score" is at most 6'
     )
     opening = sections["Opening check (synthetic)"]["steps"][0]
-    assert opening["branches"] == [{"when": "Not a good time", "goes_to": "Ended: not a good time"}]
+    assert opening["branches"] == [
+        {"when": "Not a good time", "goes_to": "Ended: not a good time", "ends": True}
+    ]
     name = sections["Customer verification"]["steps"][0]
     assert name["checked_privately"] is True
     assert PSV_B  # the insurance replies are used by the other modules of this suite

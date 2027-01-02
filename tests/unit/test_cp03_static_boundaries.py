@@ -52,10 +52,17 @@ def test_no_database_role_or_schema_ddl_anywhere() -> None:
     assert offenders == []
 
 
-def test_migrations_are_0001_to_0013_in_one_chain() -> None:
-    # CP-04B adds exactly one migration (0013, owner decision D4-04 of 2 Jan 2027).
+def test_migrations_are_0001_to_0014_in_one_chain() -> None:
+    # CP-04B adds exactly one structural migration (0013, owner decision D4-04 of 2 Jan 2027).
+    # 0014 (owner decision of 2 Jan 2027, Milestone 2 closure item M2-F5) is data only: it
+    # rewrites the description of one catalogue row and creates, alters or drops nothing.
     names = sorted(p.name[:4] for p in MIGRATIONS.glob("0*.py"))
-    assert names == [f"{n:04d}" for n in range(1, 14)]
+    assert names == [f"{n:04d}" for n in range(1, 15)]
+    text = (MIGRATIONS / "0014_call_test_description.py").read_text()
+    assert 'down_revision: str | None = "0013"' in text
+    for statement in ("create_table", "add_column", "drop_", "alter_column", "create_index"):
+        assert statement not in text, statement
+    assert text.count("UPDATE permissions") == 1
     text = (MIGRATIONS / "0013_conversation_runs.py").read_text()
     assert 'down_revision: str | None = "0012"' in text
     text = (MIGRATIONS / "0012_assignment_decisions.py").read_text()

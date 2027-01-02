@@ -15,6 +15,7 @@ import re
 from typing import Any
 
 from callbacksurvey.core.crypto import canonical
+from callbacksurvey.modules.conditions.engine import ABSENT
 from callbacksurvey.modules.conversation import answers
 from callbacksurvey.modules.conversation import engine as engines
 
@@ -49,6 +50,8 @@ VERIFICATION_LABELS = {
     "PASSED": "Verified",
     "FAILED": "Could not verify",
 }
+# Endings that mean the test itself did not run to a conversational ending.
+TECHNICAL_ENDINGS = ("TECHNICAL_FAILURE", "INTERRUPTED")
 REASON_LABELS = {
     "STEP_NOT_APPLICABLE": "Does not apply to this customer",
     "MODULE_NOT_APPLICABLE": "The section does not apply to this customer",
@@ -173,6 +176,30 @@ def action_for(
             value=reply.get("value"),
             correction=True,
         )
+    if kind == "ON_FILE":
+        # A verification question in a test: the simulated customer gives the answer on file,
+        # or a different one. The value is read here, on the server, and is never returned, so
+        # a tester can pass or fail verification without knowing or seeing it (Q4-13).
+        current = engine.states.get(str(engine.by_alias.get(state_id))) or {}
+        comparison = current.get("validation", {}).get("comparison")
+        if comparison is None:
+            return (
+                "NOT_ACCEPTED",
+                None,
+                "This question is not checked against the customer record",
+            )
+        on_file = engine.facts.lookup(str(comparison["reference_fact"]))
+        if on_file is ABSENT or on_file is None:
+            return "NOT_ACCEPTED", None, "Nothing is on file for this customer to check against"
+        if reply.get("value") is True:
+            given: Any = on_file
+        elif isinstance(on_file, bool):
+            given = not on_file
+        elif expected.get("type") == "FREE_TEXT":
+            given = "A different answer (synthetic)"
+        else:
+            return "NOT_ACCEPTED", None, "Choose a different answer yourself for this question"
+        return tool("submit_answer", state_id=state_id, status="ANSWERED", value=given)
     if kind == "DECLINE":
         if "DECLINED" not in expected.get("statuses", []):
             return "NOT_ACCEPTED", None, "This question cannot be declined"
@@ -245,32 +272,35 @@ def _number(value: Any) -> int | float | None:
             return None
 
 
-def reply_options(directive: dict[str, Any]) -> dict[str, Any] | None:
-    question = directive.get("question")
-    if question is None or directive.get("ended"):
-        return None
-    e = question["expected_response"]
+def answer_control(e: dict[str, Any]) -> dict[str, Any]:
+    """The control that fits a question's answer type: what to offer, never what is right."""
     kind = str(e["type"])
-    out: dict[str, Any]
     if e.get("options"):
-        out = {
+        return {
             "kind": "MULTI_CHOICE" if kind == "MULTI_SELECT" else "CHOICE",
             "choices": [
                 {"value": str(o["value"]), "label": str(o["label"].get("en", ""))}
                 for o in e["options"]
             ],
         }
-    elif kind == "YES_NO":
-        out = {"kind": "YES_NO"}
-    elif kind == "NUMBER":
-        out = {
+    if kind == "YES_NO":
+        return {"kind": "YES_NO"}
+    if kind == "NUMBER":
+        return {
             "kind": "NUMBER",
             "minimum": _number(e.get("minimum")),
             "maximum": _number(e.get("maximum")),
             "whole_number": str(e.get("number_kind", "")).upper() == "INTEGER",
         }
-    else:
-        out = {"kind": "TEXT", "max_length": e.get("max_length")}
+    return {"kind": "TEXT", "max_length": e.get("max_length")}
+
+
+def reply_options(directive: dict[str, Any]) -> dict[str, Any] | None:
+    question = directive.get("question")
+    if question is None or directive.get("ended"):
+        return None
+    e = question["expected_response"]
+    out = answer_control(e)
     out["can_decline"] = "DECLINED" in e.get("statuses", [])
     out["checked_privately"] = bool(question.get("checked_privately"))
     other = ["UNCLEAR", "WRONG_NUMBER", "CALLBACK_REQUEST", "OPT_OUT", "HUMAN_HANDOFF", "REFUSAL"]
@@ -311,6 +341,8 @@ def answered(engine: engines.Engine, state: dict[str, Any], values: dict[str, An
                 "ref": q["alias"],
                 "question": q["title"],
                 "answer_label": _label(q["expected_response"], values["answers"].get(key)),
+                # The control that fits the question, so a changed answer is picked, not typed.
+                "control": answer_control(q["expected_response"]),
             }
         )
     return out
@@ -336,6 +368,7 @@ def turn(
             "status": "ENDED" if ended else "IN_PROGRESS",
             "phase": directive["phase"],
             "awaiting": directive["awaiting"],
+            "steps": progress_steps(engine, state),
         },
         "assistant_turns": [
             {"text": s["text"], **({"exact": True} if s["mode"] == "EXACT" else {})}
@@ -367,9 +400,21 @@ def turn(
 # ----------------------------------------------------------------------------- summary
 
 
-def summary(engine: engines.Engine, state: dict[str, Any], values: dict[str, Any]) -> Any:
+def summary(
+    engine: engines.Engine,
+    state: dict[str, Any],
+    values: dict[str, Any],
+    revisions: list[dict[str, Any]] | None = None,
+) -> Any:
     """Business-readable summary: titles and labels. No identifier, hash, state id, alias or
-    code. A verification answer is only ever "Checked privately" with the safe result."""
+    code for display. A verification answer is only ever "Checked privately" with the safe
+    result.
+
+    Every question of the survey is in exactly one of: asked (answered, declined or unclear),
+    not applicable, applicability unresolved, or not reached. `counts` states each of them
+    once; a section whose applicability is unresolved is counted as a section, and the
+    questions inside it are counted apart from questions unresolved on their own, so nothing
+    is counted twice. With `revisions`, a changed answer also lists its earlier answers."""
     raw = engine.summary(state, values)
     titles = _section_titles(engine)
     by_key = {q["id"].removeprefix("step:"): q for q in engine.questions}
@@ -383,9 +428,19 @@ def summary(engine: engines.Engine, state: dict[str, Any], values: dict[str, Any
             "mandatory": bool(q.get("mandatory")),
         }
 
+    earlier: dict[str, list[Any]] = {}
+    corrected: set[str] = set()
+    for r in revisions or []:
+        if r["answer_status"] == "ANSWERED" and r["answer"] is not None:
+            earlier.setdefault(str(r["question_key"]), []).append(r["answer"].get("value"))
+        if r["revision_reason"] == "CUSTOMER_CORRECTION":
+            corrected.add(str(r["question_key"]))
+
     asked = []
+    placed: set[str] = set()
     for item in raw["questions_asked"]:
         q = by_key[item["question"]]
+        placed.add(item["question"])
         row = place(item["question"])
         status = STATUS_LABELS[item["status"]]
         if item.get("checked_privately"):
@@ -394,30 +449,69 @@ def summary(engine: engines.Engine, state: dict[str, Any], values: dict[str, Any
                 status += " · " + MATCH_LABELS.get(str(item.get("result")), "not checked")
         elif item["status"] == "ANSWERED":
             row["answer_label"] = _label(q["expected_response"], item.get("answer"))
+        row["status"] = item["status"]
         row["status_label"] = status
-        if item["revisions"] > 1 and not item.get("checked_privately"):
+        # Changed by the customer: a correction, not every new revision. A question that was
+        # first recorded as not applicable and was asked after a correction elsewhere has two
+        # revisions and was never changed by anyone. Without the revisions, the count is all
+        # there is to go by.
+        changed = item["question"] in corrected if revisions is not None else item["revisions"] > 1
+        if changed and not item.get("checked_privately"):
             row["changed_label"] = "Changed by the customer during the conversation"
+            # The answers given before the current one, oldest first. Never for a question
+            # that is checked privately.
+            before = [
+                _label(q["expected_response"], v) for v in earlier.get(item["question"], [])[:-1]
+            ]
+            if before:
+                row["earlier_answer_labels"] = before
         asked.append(row)
-    not_needed = [
-        {**place(i["question"]), "reason_label": REASON_LABELS.get(i["reason"], "Not needed")}
-        for i in raw["not_needed"]
-    ]
-    undecided = []
-    for i in raw["could_not_be_decided"]:
-        row = (
-            place(i["question"])
-            if "question" in i
-            else {"section": titles.get(str(i.get("section")), i["title"]), "question": None}
+    not_needed = []
+    for i in raw["not_needed"]:
+        placed.add(i["question"])
+        not_needed.append(
+            {**place(i["question"]), "reason_label": REASON_LABELS.get(i["reason"], "Not needed")}
         )
+    unresolved_sections = {
+        str(i.get("section"))
+        for i in raw["could_not_be_decided"]
+        if "question" not in i and i.get("section") is not None
+    }
+    undecided = []
+    inside: dict[str, int] = {}
+    for i in raw["could_not_be_decided"]:
+        if "question" in i:
+            placed.add(i["question"])
+            row = place(i["question"])
+            section = str(by_key[i["question"]].get("section"))
+            # Part of a section that is itself unresolved: listed, never counted again.
+            row["within_unresolved_section"] = section in unresolved_sections
+            if row["within_unresolved_section"]:
+                inside[section] = inside.get(section, 0) + 1
+        else:
+            row = {"section": titles.get(str(i.get("section")), i["title"]), "question": None}
         row["reason_label"] = CAUSE_LABELS.get(str(i.get("cause")), "It could not be decided")
         undecided.append(row)
+    for row, i in zip(undecided, raw["could_not_be_decided"], strict=True):
+        if row["question"] is None:
+            row["questions_inside"] = inside.get(str(i.get("section")), 0)
+    # Never evaluated: the conversation has not reached them (or ended before it did). Nothing
+    # is claimed about whether they would have applied.
+    not_reached = [
+        place(q["id"].removeprefix("step:"))
+        for q in engine.questions
+        if q["id"].removeprefix("step:") not in placed
+    ]
 
     def named(ids: list[str]) -> list[dict[str, Any]]:
         return [place(by_id[x]["id"].removeprefix("step:")) for x in ids if x in by_id]
 
     declined = named(raw["mandatory_declined"])
+    outstanding = named(raw["mandatory_outstanding"])
     verification = raw["verification"]
     evidence_needed = len(state["evidence"])
+    ended = state["ended"]
+    statuses = [row["status"] for row in asked]
     return {
         "survey": {
             "title": engine.snap["source"]["survey"]["title"],
@@ -426,15 +520,43 @@ def summary(engine: engines.Engine, state: dict[str, Any], values: dict[str, Any
         "simulation": True,
         "ended": raw["ended"],
         "how_it_ended": _ending(raw["how_it_ended"], len(declined)),
+        # Four different things, never merged: whether the test ran, whether the conversation
+        # completed, whether the customer was verified, and (never in a test) evaluation.
+        "result": {
+            "test_ran": ended is None or ended["end_reason"] not in TECHNICAL_ENDINGS,
+            "conversation_completed": ended is not None and ended["end_reason"] == "COMPLETED",
+            "verification": verification["status"],
+            "evaluation": "NOT_PERFORMED_IN_A_TEST",
+        },
         "verification": {
+            "status": verification["status"],
             "label": VERIFICATION_LABELS[verification["status"]],
             "attempts_used": verification["attempts_used"],
             "attempts_allowed": verification["attempts_allowed"],
         },
+        "counts": {
+            "questions_in_survey": len(engine.questions),
+            "asked": len(asked),
+            "answered": statuses.count("ANSWERED"),
+            "declined": statuses.count("DECLINED"),
+            "unclear": statuses.count("UNCLEAR"),
+            "changed": sum(1 for row in asked if "changed_label" in row),
+            "mandatory_outstanding": len(outstanding),
+            "mandatory_declined": len(declined),
+            "not_applicable": len(not_needed),
+            "unresolved_sections": len(unresolved_sections),
+            "unresolved_questions_in_those_sections": sum(inside.values()),
+            "unresolved_questions": sum(
+                1 for row in undecided if row["question"] and not row["within_unresolved_section"]
+            ),
+            "not_reached": len(not_reached),
+        },
+        "sections": progress_steps(engine, state),
         "questions_asked": asked,
         "not_needed": not_needed,
         "could_not_be_decided": undecided,
-        "mandatory_outstanding": named(raw["mandatory_outstanding"]),
+        "not_reached": not_reached,
+        "mandatory_outstanding": outstanding,
         "mandatory_declined": declined,
         "evidence": {
             "label": "Not available in a test conversation"
@@ -447,20 +569,242 @@ def summary(engine: engines.Engine, state: dict[str, Any], values: dict[str, Any
 
 
 def path(engine: engines.Engine, state: dict[str, Any]) -> dict[str, Any]:
-    """Which questions this test has passed, by title, so the conversation flow can mark the
-    path taken."""
-    asked, skipped = [], []
+    """Which questions this test has passed, so the conversation flow can mark the path taken.
+
+    The `*_refs` members name each question and section by its opaque, version-scoped alias
+    (the same `ref` the flow carries), so two questions with the same title are never confused.
+    The title lists are kept for readers of the earlier contract; the page does not use them."""
+    asked, skipped, undecided = [], [], []
+    asked_refs, skipped_refs, undecided_refs = [], [], []
     for q in engine.questions:
         key = q["id"].removeprefix("step:")
         known = state["applicability"].get(q["id"])
+        section = state["applicability"].get(f"section:{q.get('section')}")
         if state["answer_status"].get(key) in engines.ANSWERED_STATUSES:
             asked.append(q["title"])
+            asked_refs.append(q["alias"])
+        elif "UNRESOLVED" in ((known or {}).get("result"), (section or {}).get("result")):
+            undecided.append(q["title"])  # never merged with "not needed" (R4-1)
+            undecided_refs.append(q["alias"])
         elif known and (known["result"] != "APPLIES" or known["reason"] == "ROUTED_PAST"):
             skipped.append(q["title"])
-    current = None
+            skipped_refs.append(q["alias"])
+    current = current_ref = None
     if state["ended"] is None and state["position"] in engine.states:
-        current = engine.states[state["position"]]["title"]
-    return {"asked": asked, "not_asked": skipped, "current": current}
+        at = engine.states[state["position"]]
+        current = at["title"]
+        if at["type"] == "question":
+            current_ref = at["alias"]
+    return {
+        "asked": asked,
+        "not_asked": skipped,
+        "could_not_be_decided": undecided,
+        "current": current,
+        "asked_refs": asked_refs,
+        "not_asked_refs": skipped_refs,
+        "could_not_be_decided_refs": undecided_refs,
+        "current_ref": current_ref,
+        "sections": [
+            {"ref": s["ref"], "status": s["status"]}
+            for s in progress_steps(engine, state)
+            if "ref" in s
+        ],
+    }
+
+
+# ----------------------------------------------------------------------------- the story so far
+
+OPENING_GROUP, CLOSING_GROUP = "Greeting and introduction", "Closing"
+ENDING_GROUP = "How the conversation ended"
+CHANNEL_LABELS = {
+    "SILENCE": "No response from the customer",
+    "TIME_LIMIT": "The time limit was reached",
+    "DISCONNECT": "The call was cut off",
+    "END_TEST": "The tester ended the test",
+    "TECHNICAL_FAILURE": "A technical problem stopped the conversation",
+}
+SAID_LABELS = {
+    "request_callback": "Asks to be called back",
+    "record_opt_out": "Asks not to be called again",
+    "request_human_handoff": "Asks for a person",
+    "WRONG_NUMBER": "Wrong number",
+    "NOT_AVAILABLE": "Not a good time",
+    "CUSTOMER_REFUSED": "Does not want to continue",
+    "UNSUPPORTED_LANGUAGE": "Speaks a language that is not supported",
+}
+
+
+def groups(engine: engines.Engine) -> list[dict[str, Any]]:
+    """The parts of the conversation in order, in the survey's own words: the greeting, each
+    section by its title (the verification check belongs to the verification section) and the
+    closing. Structure only; the same for every customer."""
+    titles = _section_titles(engine)
+    out: list[dict[str, Any]] = []
+    for s in engine.snap["states"]:
+        if s["stage"] == "GLOBAL":
+            continue
+        if s.get("section"):
+            key, title = f"section:{s['section']}", titles.get(str(s["section"]), str(s["title"]))
+        elif s["stage"] == "IDENTITY" and out:
+            key, title = out[-1]["key"], out[-1]["title"]
+        else:
+            title = CLOSING_GROUP if s["stage"] == "CONCLUSION" else OPENING_GROUP
+            key = title
+        if not out or out[-1]["key"] != key:
+            out.append({"key": key, "title": title, "members": []})
+        out[-1]["members"].append(s["id"])
+    return out
+
+
+def _group_titles(engine: engines.Engine) -> dict[str, str]:
+    return {m: str(g["title"]) for g in groups(engine) for m in g["members"]}
+
+
+def progress_steps(engine: engines.Engine, state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Where the conversation is, part by part, for the person testing it. Statuses: DONE,
+    CURRENT, UPCOMING, NOT_NEEDED, COULD_NOT_BE_DECIDED, NOT_REACHED (the conversation ended
+    before this part) and ENDED_HERE (the conversation ended inside this part, with questions
+    of it never reached).
+
+    A part that is a section of the survey carries its opaque `ref` and says, in counts, what
+    happened to its questions: answered, declined, unclear, not applicable, unresolved, still
+    to ask. The counts are of this part's own questions as the conversation stands; there is
+    no total across the survey and no percentage, because what applies can still change."""
+    ended = state["ended"] is not None
+    position = None if ended else state["position"]
+    at = engine.order.get(str(position), -1)
+    identity = state["gates"]["identity"]
+    mandatory_open = set(engine.outstanding(state)["not_answered"])
+    out = []
+    for g in groups(engine):
+        members = g["members"]
+        known = state["applicability"].get(g["key"]) or {}
+        questions = [m for m in members if engine.states[m]["type"] == "question"]
+        tally = {"answered": 0, "declined": 0, "unclear": 0, "not_applicable": 0, "unresolved": 0}
+        for m in questions:
+            status = state["answer_status"].get(m.removeprefix("step:"))
+            applies = state["applicability"].get(m) or {}
+            if status in engines.ANSWERED_STATUSES:
+                tally[str(status).lower()] += 1
+            elif "UNRESOLVED" in (applies.get("result"), known.get("result")):
+                tally["unresolved"] += 1
+            elif applies and (
+                applies["result"] != "APPLIES" or applies.get("reason") == "ROUTED_PAST"
+            ):
+                tally["not_applicable"] += 1
+        responded = tally["answered"] + tally["declined"] + tally["unclear"]
+        to_ask = len(questions) - sum(tally.values())
+        touched = responded > 0 or any(m in state["delivered"] for m in members)
+        if known.get("result") == "UNRESOLVED":
+            status = "COULD_NOT_BE_DECIDED"
+        elif known.get("result") == "DOES_NOT_APPLY":
+            status = "NOT_NEEDED"
+        elif position in members:
+            status = "CURRENT"
+        elif ended and touched and to_ask > 0:
+            status = "ENDED_HERE"
+        elif touched or (not ended and engine.order[members[-1]] < at):
+            status = "DONE"
+        else:
+            status = "NOT_REACHED" if ended else "UPCOMING"
+        item: dict[str, Any] = {"title": g["title"], "status": status}
+        if str(g["key"]).startswith("section:"):
+            item["ref"] = str(g["key"]).removeprefix("section:")
+        if engine.gate is not None and engine.gate["id"] in members and status != "UPCOMING":
+            if identity in ("PASSED", "FAILED"):
+                item["detail"] = VERIFICATION_LABELS[identity]
+                # Said apart from the part being finished: a finished verification part is
+                # not a verified customer.
+                item["verification"] = identity
+        elif questions and status in ("DONE", "CURRENT", "ENDED_HERE"):
+            words = [f"{tally['answered']} answered"]
+            words += [f"{tally[k]} {k}" for k in ("declined", "unclear") if tally[k]]
+            if tally["not_applicable"]:
+                words.append(f"{tally['not_applicable']} not applicable")
+            if tally["unresolved"]:
+                words.append(f"{tally['unresolved']} could not be determined")
+            if to_ask and status != "DONE":
+                words.append(f"{to_ask} {'not reached' if ended else 'still to ask'}")
+            item["detail"] = " · ".join(words)
+        if questions:
+            item["questions"] = {
+                "total": len(questions),
+                **tally,
+                "to_ask": to_ask,
+                "mandatory_to_answer": sum(1 for m in questions if m in mandatory_open),
+            }
+        out.append(item)
+    return out
+
+
+def _customer_said(engine: engines.Engine, action: dict[str, Any]) -> dict[str, Any]:
+    """What the simulated customer did, in words. A verification answer is never repeated."""
+    if "channel_event" in action:
+        label = CHANNEL_LABELS.get(str(action["channel_event"]), "The conversation stopped")
+        return {"who": "EVENT", "text": label}
+    tool, args = str(action.get("tool")), action.get("args") or {}
+    if tool == "request_clarification":
+        return {"who": "CUSTOMER", "text": "Answer is unclear", "kind": "UNCLEAR"}
+    if tool != "submit_answer":
+        key = str(args.get("event")) if tool == "report_conversation_event" else tool
+        return {"who": "CUSTOMER", "text": SAID_LABELS.get(key, "Something else"), "kind": "EVENT"}
+    target = engine.states.get(str(engine.by_alias.get(str(args.get("state_id"))))) or {}
+    private = "comparison" in target.get("validation", {}) or target.get("stage") == "IDENTITY"
+    if args.get("status") == "DECLINED":
+        return {"who": "CUSTOMER", "text": "Declines to answer", "kind": "DECLINE"}
+    if private:
+        return {"who": "CUSTOMER", "text": "Checked privately", "checked_privately": True}
+    said = _label(target.get("expected_response", {}), args.get("value"))
+    if args.get("correction"):
+        return {
+            "who": "CUSTOMER",
+            "text": said,
+            "kind": "CORRECTION",
+            "question": target.get("title"),
+        }
+    return {"who": "CUSTOMER", "text": said, "kind": "ANSWER"}
+
+
+def transcript(engine: engines.Engine, actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The conversation so far, rebuilt by the engine from the recorded actions of the run (the
+    same replay that proves a run can be recovered). Nothing is remembered by the page: after a
+    reload this is what it shows. Each entry names the part of the conversation it belongs to."""
+    titles = _group_titles(engine)
+    out: list[dict[str, Any]] = []
+
+    def assistant(directive: dict[str, Any], fallback: str) -> str:
+        group = fallback
+        for s in directive.get("say", []):
+            state = engine.states[engine.by_alias[s["state_id"]]]
+            group = titles.get(state["id"], ENDING_GROUP)
+            entry = {"who": "ASSISTANT", "text": s["text"], "group": group}
+            if s["mode"] == "EXACT":
+                entry["exact"] = True
+            if state["type"] == "question":
+                entry["question"] = state["title"]
+            out.append(entry)
+        return group
+
+    begun = engine.start()
+    state, values = begun.state, begun.values
+    group = assistant(begun.directive, OPENING_GROUP)
+    for action in actions:
+        result = engine.apply(state, values, action)
+        state, values = result.state, result.values
+        if result.result != "ACCEPTED" or result.outcome == "STATE":
+            continue
+        entry = _customer_said(engine, action)
+        entry["group"] = group
+        note = OUTCOME_LABELS.get(str(result.outcome))
+        if result.outcome in (
+            "CLARIFICATION_LIMIT_REACHED",
+            "VERIFICATION_RETRY",
+            "ANSWER_REVISED",
+        ):
+            entry["note"] = note
+        out.append(entry)
+        group = assistant(result.directive, group)
+    return out
 
 
 # ----------------------------------------------------------------------------- advanced views

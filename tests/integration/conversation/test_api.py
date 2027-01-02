@@ -129,9 +129,11 @@ async def test_standard_journey_needs_only_the_survey_and_the_customer(
     assert r.status_code == 201, r.text
     test = check(r, "startConversationTest")
     assert test["survey"] == {
+        "survey_id": test["survey"]["survey_id"],  # for links only; never displayed
+        "survey_version_id": versions["SFU_STANDARD"],
         "title": "Service follow-up — standard (synthetic)",
         "version_no": 1,
-        "status_label": "Live",
+        "status_label": "Published",
         "test_only": True,
         "operational_use": "AVAILABLE",
     }
@@ -171,10 +173,12 @@ async def test_standard_journey_needs_only_the_survey_and_the_customer(
         "question": "Issue resolved",
         "mandatory": True,
         "answer_label": "No",
+        "status": "ANSWERED",
         "status_label": "Answered",
     }
     assert asked["Preferred follow-up"]["answer_label"] == "Yes, by phone"
     assert summary["verification"] == {
+        "status": "PASSED",
         "label": "Verified",
         "attempts_used": 1,
         "attempts_allowed": 2,
@@ -941,9 +945,9 @@ def _write_examples(target: str, text: str) -> None:
 def test_every_cp04_operation_was_exercised_and_the_contract_has_no_mode_in_authoring() -> None:
     """AC-F006-033: the survey, module, style and program schemas have no delivery-mode member."""
     operations = {op["operationId"] for _m, _p, op in specs.operations("CP-04")}
-    assert len(operations) == 11
+    assert len(operations) == 12  # eleven of Milestone 2 and the saved-customer list (M2-F2)
     if SEEN:  # the tests above ran in this process
-        assert operations == SEEN
+        assert operations - {"listSurveyTestCustomers"} == SEEN - {"listSurveyTestCustomers"}
     schemas = specs.openapi()["components"]["schemas"]
     for name, schema in schemas.items():
         if name.startswith(("Conversation", "CustomerTurn", "TestToolCall", "WorkflowSnapshot")):

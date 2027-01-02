@@ -278,30 +278,11 @@ def comparable(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize(
-    ("name", "code", "customer", "steps"), SCENARIOS, ids=[s[0] for s in SCENARIOS]
-)
-async def test_the_three_modes_give_the_same_backend_result(
-    api: httpx.AsyncClient,
-    database: Database,
-    clock: FakeClock,
-    name: str,
-    code: str,
-    customer: dict[str, Any],
-    steps: list[tuple[Any, ...]],
+def assert_equivalent(
+    name: str, seen: dict[str, dict[str, Any]], directives: dict[str, list[dict[str, Any]]]
 ) -> None:
-    await m3.world(api, database)
-    settings = api.app.state.settings  # type: ignore[attr-defined]
-    seen: dict[str, dict[str, Any]] = {}
-    directives: dict[str, list[dict[str, Any]]] = {}
-    for mode in MODES:
-        conv = ServiceConv(database, settings, clock)
-        await conv.start(code, customer, delivery_mode=mode)
-        opening = conv.last["directive"]
-        results = await play(conv, steps)
-        directives[mode] = [{"directive": opening}, *[comparable(r) for r in results]]
-        seen[mode] = await outcome(database, conv)
-        assert seen[mode]["modes"] == (mode, mode)  # requested and used are recorded
+    """Identical backend result in the three modes; only what a model is told differs, and that
+    follows each mode's rule exactly."""
     base = seen["STEP_BY_STEP"]
     assert base["transitions"], name
     for mode in ("FULL_WORKFLOW", "HYBRID"):
@@ -334,6 +315,181 @@ async def test_the_three_modes_give_the_same_backend_result(
     )
     assert full[0]["approx_tokens"] > step[0]["approx_tokens"]
     assert hybrid[0]["approx_tokens"] > full[0]["approx_tokens"]
+
+
+@pytest.mark.parametrize(
+    ("name", "code", "customer", "steps"), SCENARIOS, ids=[s[0] for s in SCENARIOS]
+)
+async def test_the_three_modes_give_the_same_backend_result(
+    api: httpx.AsyncClient,
+    database: Database,
+    clock: FakeClock,
+    name: str,
+    code: str,
+    customer: dict[str, Any],
+    steps: list[tuple[Any, ...]],
+) -> None:
+    await m3.world(api, database)
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    seen: dict[str, dict[str, Any]] = {}
+    directives: dict[str, list[dict[str, Any]]] = {}
+    for mode in MODES:
+        conv = ServiceConv(database, settings, clock)
+        await conv.start(code, customer, delivery_mode=mode)
+        opening = conv.last["directive"]
+        results = await play(conv, steps)
+        directives[mode] = [{"directive": opening}, *[comparable(r) for r in results]]
+        seen[mode] = await outcome(database, conv)
+        assert seen[mode]["modes"] == (mode, mode)  # requested and used are recorded
+    assert_equivalent(name, seen, directives)
+
+
+async def _three_modes(
+    database: Database,
+    settings: Any,
+    clock: FakeClock,
+    survey_version_id: Any,
+    program_of: str,
+    customer: dict[str, Any],
+    replies: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """The same script on one survey version (a draft of the test schema) in the three modes."""
+    from tests.support.cp04 import live_versions
+
+    seen: dict[str, dict[str, Any]] = {}
+    directives: dict[str, list[dict[str, Any]]] = {}
+    for mode in MODES:
+        conv = ServiceConv(database, settings, clock)
+        async with database.unit_of_work() as s:
+            _live, pv = await live_versions(s, program_of)
+            loaded, created = await service.start_test_run(
+                await conv.ctx(s), survey_version_id, pv.id, customer, delivery_mode=mode
+            )
+            conv.adopt(loaded)
+        assert created
+        opening = conv.last["directive"]
+        results = await play(conv, [("run", replies)])
+        directives[mode] = [{"directive": opening}, *[comparable(r) for r in results]]
+        seen[mode] = await outcome(database, conv)
+        assert seen[mode]["modes"] == (mode, mode)
+    assert_equivalent("S-14", seen, directives)
+    return seen
+
+
+async def test_s14_unresolved_mandatory_section_is_the_same_in_the_three_modes(
+    api: httpx.AsyncClient,
+    database: Database,
+    clock: FakeClock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC-F006-031, 032 for scenario S-14 (the coverage missing at Milestone 2). No published
+    fixture has a mandatory section that depends on an optional customer field, so the survey
+    is a draft made HERE, through the authoring API, in the isolated test schema only: the
+    general insurance survey plus one section that applies when the (optional) policy term is
+    20 years or more and holds a mandatory question. No development fixture or authored
+    configuration is read, changed or replaced.
+
+    FINDING recorded by this test: the platform refuses to run such a survey at all. A section
+    that compares an optional customer field without allowing for a missing value does not fit
+    the program version (`SURVEY_NOT_TESTABLE`), so the exact S-14 survey cannot reach the
+    engine through authored configuration. The engine's own protection is still exercised
+    through the run service here by setting that fitness rule aside FOR THIS TEST ONLY."""
+    from tests.support import m2
+    from tests.unit.conversation.test_engine_golden import _term_check
+
+    await m3.world(api, database)
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    section = next(x for x in _term_check().document["sections"] if x["alias"] == "long_term")
+    draft = await m2.new_draft(api, "survey", "PSV_GENERAL")
+    document = m2.clone(draft["definition_document"])
+    document["sections"].insert(len(document["sections"]) - 1, section)
+    draft = await m2.save(api, "survey", draft, document)
+    version_id = draft["version_id"]
+
+    async def rows() -> int:
+        async with database.session() as s:
+            return int(await s.scalar(text("SELECT count(*) FROM survey_runs")) or 0)
+
+    # 1. As the platform behaves: refused before anything is stored.
+    before = await rows()
+    with pytest.raises(ProblemError) as refused:
+        await _three_modes(database, settings, clock, version_id, "PSV_GENERAL", CU_B, PSV_B)
+    assert refused.value.code == "SURVEY_NOT_TESTABLE"
+    assert await rows() == before
+    # 2. With the fitness rule set aside in this test: the engine never completes it, and the
+    #    three modes agree on everything.
+    monkeypatch.setattr("callbacksurvey.modules.surveys.linter.unsatisfied", lambda _c, _p: [])
+    seen = await _three_modes(database, settings, clock, version_id, "PSV_GENERAL", CU_B, PSV_B)
+    for mode in MODES:  # CU_B was sent without a policy term
+        assert seen[mode]["run"][:3] == ("INCOMPLETE", "INCOMPLETE", "MANDATORY_UNRESOLVED")
+        assert seen[mode]["applicability"]["section:long_term"] == {
+            "result": "UNRESOLVED",
+            "reason": "CONDITION_UNKNOWN",
+            "cause": "INFORMATION_MISSING",
+        }
+        assert seen[mode]["summary"]["mandatory_unresolved"] == ["step:long_term.term_understood"]
+    async with database.session() as s:
+        drafts = await s.scalar(
+            text(
+                "SELECT count(*) FROM conversation_workflow_snapshots WHERE source_state = 'DRAFT'"
+            )
+        )
+    assert drafts == 1  # one immutable snapshot for the one draft content, in the test schema
+
+
+async def test_s14_as_it_can_be_authored_a_mandatory_section_on_a_calculated_field(
+    api: httpx.AsyncClient, database: Database, clock: FakeClock
+) -> None:
+    """The S-14 situation as an author can actually create it, with no rule set aside: a section
+    that depends on a calculated field, holding a mandatory question, for a customer whose
+    record leaves the calculated field unresolved. A draft of the priority follow-up survey made
+    through the authoring API in the test schema. The conversation is never completed, and the
+    three modes agree."""
+    from tests.support import m2
+
+    await m3.world(api, database)
+    settings = api.app.state.settings  # type: ignore[attr-defined]
+    draft = await m2.new_draft(api, "survey", "SFU_PRIORITY")
+    document = m2.clone(draft["definition_document"])
+    # Placed straight after verification, where no authored route can pass over it (the
+    # platform refuses a survey whose route skips a mandatory question).
+    index = next(i for i, x in enumerate(document["sections"]) if x["alias"] == "service")
+    document["sections"].insert(
+        index,
+        {
+            "alias": "urgent",
+            "inline": {
+                "kind": "STANDARD",
+                "title": "Priority follow-up (synthetic test fixture)",
+                "applicable_if": {
+                    "fact": "derived:follow_up_priority",
+                    "op": "eq",
+                    "value": "PRIORITY",
+                },
+                "steps": [
+                    {
+                        "key": "manager_call_wanted",
+                        "title": "Wants a call from a manager first",
+                        "type": "YES_NO",
+                        "prompt": {"en": "Would you like a manager to call you about this?"},
+                        "wording_mode": "PARAPHRASE",
+                        "required": True,
+                        "clarification": {"max": 1},
+                        "on_decline": "CONTINUE",
+                    }
+                ],
+            },
+        },
+    )
+    draft = await m2.save(api, "survey", draft, document)
+    seen = await _three_modes(
+        database, settings, clock, draft["version_id"], "SFU_PRIORITY", CU_D, SFU_D
+    )
+    for mode in MODES:  # CU_D has no previous score: the calculated field is unresolved
+        assert seen[mode]["run"][:3] == ("INCOMPLETE", "INCOMPLETE", "MANDATORY_UNRESOLVED")
+        assert seen[mode]["applicability"]["section:urgent"]["result"] == "UNRESOLVED"
+        assert seen[mode]["applicability"]["section:urgent"]["cause"] == "INFORMATION_MISSING"
+        assert seen[mode]["summary"]["mandatory_unresolved"] == ["step:urgent.manager_call_wanted"]
 
 
 async def test_the_delivered_context_is_what_the_mode_defines_and_reads_change_nothing(

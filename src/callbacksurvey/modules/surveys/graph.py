@@ -384,6 +384,27 @@ def api_nodes(g: Graph) -> list[dict[str, Any]]:
     return out
 
 
+def is_unavailability_route(source_stage: str | None, kind: str, target: str) -> bool:
+    """The one statement of the derived rule (owner decision Q4-6, CP-04 Milestone 1 closure):
+    an answer to a question of the OPENING section whose authored route points at the "customer
+    declined" ending means it is not a good time. It is unavailability, not a refusal. Authors
+    have no separate ending to choose, so the conversation engine ends such a route politely as
+    "not a good time", and every picture of the routing says so. Used by the workflow compiler
+    and by the routing picture; nowhere else is the rule written."""
+    return kind == "ROUTE" and source_stage == "OPENING" and target == "end:END_REFUSED"
+
+
+def display_edges(g: Graph) -> list[dict[str, Any]]:
+    """The edges for the routing picture: as stored, with `ends_as: NOT_AVAILABLE` on a route
+    the engine ends as "not a good time", so the picture never words it as a refusal."""
+    stages = {n.id: n.stage for n in g.nodes}
+    out = api_edges(g)
+    for edge in out:
+        if is_unavailability_route(stages.get(edge["from"]), edge["kind"], edge["to"]):
+            edge["ends_as"] = "NOT_AVAILABLE"
+    return out
+
+
 def api_edges(g: Graph) -> list[dict[str, Any]]:
     return [
         {

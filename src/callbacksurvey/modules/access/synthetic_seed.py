@@ -27,6 +27,18 @@ SEED: tuple[tuple[str, str, str, tuple[str, ...] | None], ...] = (
     ("USER", "synthetic:reviewer", "COMPLIANCE_REVIEWER", SG),
     ("USER", "synthetic:supervisor", "SUPERVISOR", None),
     ("USER", "synthetic:ops", "OPERATIONS_OFFICER", SG),
+    # Advanced conversation testing needs `config.admin` with `call.test` and `survey.read`. No
+    # single role holds them and none was changed (owner decision M2-F1, 2 Jan 2027): this
+    # synthetic person holds two existing roles. No existing persona gained anything.
+    ("USER", "synthetic:technical-tester", "PLATFORM_ADMIN", None),
+    ("USER", "synthetic:technical-tester", "OPERATIONS_OFFICER", SG),
+    # Standards and Compliance officers are a primary audience of the Conversation Playground
+    # (owner direction, Milestone 3 closure, 2 Jan 2027). No role was changed and no role was
+    # created: this synthetic person holds two existing roles, Compliance Reviewer (reads
+    # surveys, cases and evidence) and Survey Checker (holds `call.test`). It holds no maker
+    # role, so maker-checker separation (SOD-001) is untouched, and no administrator role.
+    ("USER", "synthetic:standards-compliance", "COMPLIANCE_REVIEWER", SG),
+    ("USER", "synthetic:standards-compliance", "SURVEY_CHECKER", SG),
 )
 SYSTEM = Actor(actor_ref="system:seed", subject=None, groups=())
 

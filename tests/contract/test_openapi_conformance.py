@@ -89,6 +89,8 @@ def test_route_inventory_matches_contract() -> None:
         ("POST", "/api/v1/conversation-tests/{test_id}/tool-calls"),
         ("GET", "/api/v1/survey-versions/{version_id}/conversation-flow"),
         ("GET", "/api/v1/survey-versions/{version_id}/workflow-snapshot"),
+        # CP-04 Milestone 3, owner decision M2-F2: saved synthetic customers (read only).
+        ("GET", "/api/v1/survey-versions/{version_id}/test-customers"),
     }
     for _m, _p, op in specs.operations("CP-04"):
         assert op["x-permissions"] in (["call.test"], ["survey.read"], ["config.admin"])
