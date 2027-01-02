@@ -20,6 +20,7 @@ from callbacksurvey.api.routers import (
     audit,
     cases,
     configuration,
+    conversation,
     health,
     intake,
     me,
@@ -114,6 +115,7 @@ def create_app(
     app.include_router(configuration.router)
     app.include_router(studio.router)
     app.include_router(assignment.router)
+    app.include_router(conversation.router)
     # Middleware order: outermost added last.
     app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(JsonContentTypeMiddleware)

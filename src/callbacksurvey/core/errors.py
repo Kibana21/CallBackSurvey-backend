@@ -37,6 +37,13 @@ TITLES: dict[str, str] = {
     "PROGRAM_NOT_PERMITTED": "Program not permitted for this source",
     "PAYLOAD_TOO_LARGE": "Payload too large",
     "INVALID_STATE_TRANSITION": "Invalid state transition",
+    # CP-04 (conversation tests; contract cp04-api-and-tool-contracts.md §2.6)
+    "SURVEY_VERSION_UNAVAILABLE": "The pinned survey version is on hold or withdrawn",
+    "SURVEY_NOT_TESTABLE": "This survey version cannot be run",
+    "STALE_TURN": "The conversation has moved on since this reply was prepared",
+    "TEST_ENDED": "This test conversation has ended",
+    "CONTEXT_BUDGET_EXCEEDED": "The conversation context is larger than the budget",
+    "DELIVERY_MODE_NOT_SUPPORTED": "The delivery mode is not supported here",
     "ALREADY_CANCELLED": "Case already cancelled",
     "CANCEL_ALREADY_REQUESTED": "Cancellation has already been requested",
     "DUPLICATE_SOURCE": "Source code already registered",

@@ -5,7 +5,7 @@ UV := env -u VIRTUAL_ENV uv
 RUN := $(UV) run
 
 .PHONY: setup db-check migrate migrate-test seed issuer run test test-unit test-integration \
-        test-contract test-process lint format typecheck security deps-allowlist check e2e-backend perf-intake perf-cp03
+        test-contract test-process lint format typecheck security deps-allowlist check e2e-backend perf-intake perf-cp03 demo-cp04 examples-cp04 workflow
 
 setup:            ## install locked dependencies (Python 3.12)
 	$(UV) sync --frozen
@@ -73,3 +73,13 @@ perf-intake:      ## AC-F002-019: local intake/read latency on callbacksurvey_te
 
 perf-cp03:        ## AC-F004-052, AC-F005-029: validation, rule evaluation and intake latency on callbacksurvey_test (report: .local/perf-cp03.json)
 	APP_ENV=test $(RUN) python scripts/perf_cp03.py
+
+demo-cp04:        ## CP-04 Milestone 1: synthetic conversations through the real engine, in memory (no database, no model)
+	$(RUN) python scripts/demo_cp04_m1.py
+
+examples-cp04:    ## CP-04 Milestone 2: regenerate the workflow examples of the evidence package (no database, no model)
+	$(RUN) python scripts/generate_cp04_m2_examples.py
+
+workflow:         ## The complete workflow of a survey (read-only). Example: make workflow SURVEY=SFU_STANDARD ARGS="--view outline --format prompt"
+	$(RUN) callbacksurvey workflow show $(SURVEY) $(ARGS)
+

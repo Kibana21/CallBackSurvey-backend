@@ -19,7 +19,8 @@ pytestmark = pytest.mark.db
 
 
 def test_route_inventory_matches_contract() -> None:
-    """Implemented routes == CP-01 + CP-02 + every CP-03 operation (AC-F004-053, AC-F005-030)."""
+    """Implemented routes == CP-01 + CP-02 + every CP-03 and CP-04 operation (AC-F004-053,
+    AC-F005-030, AC-F006-044)."""
     app = create_app(make_settings())
     implemented = {(m.upper(), p) for p, item in app.openapi()["paths"].items() for m in item}
     contract = {(m, p) for m, p, _ in specs.operations("CP-01", "CP-02")}
@@ -73,7 +74,25 @@ def test_route_inventory_matches_contract() -> None:
         ("GET", "/api/v1/callback-cases/{case_id}/assignment-decisions/{decision_id}"),
         ("POST", "/api/v1/programs/{program_id}/pending-case-reevaluations"),
     }
-    assert implemented == contract | cp03
+    # CP-04 Milestone 2 (CP-04E): synthetic conversation tests, the conversation flow and the
+    # advanced workflow, context and trace reads (AC-F006-044). Nothing under a case.
+    cp04 = {(m, p) for m, p, _ in specs.operations("CP-04")}
+    assert cp04 == {
+        ("GET", "/api/v1/conversation-tests"),
+        ("POST", "/api/v1/conversation-tests"),
+        ("GET", "/api/v1/conversation-tests/{test_id}"),
+        ("POST", "/api/v1/conversation-tests/{test_id}/turns"),
+        ("POST", "/api/v1/conversation-tests/{test_id}/end"),
+        ("GET", "/api/v1/conversation-tests/{test_id}/summary"),
+        ("GET", "/api/v1/conversation-tests/{test_id}/trace"),
+        ("GET", "/api/v1/conversation-tests/{test_id}/context"),
+        ("POST", "/api/v1/conversation-tests/{test_id}/tool-calls"),
+        ("GET", "/api/v1/survey-versions/{version_id}/conversation-flow"),
+        ("GET", "/api/v1/survey-versions/{version_id}/workflow-snapshot"),
+    }
+    for _m, _p, op in specs.operations("CP-04"):
+        assert op["x-permissions"] in (["call.test"], ["survey.read"], ["config.admin"])
+    assert implemented == contract | cp03 | cp04
     # The routing picture is generated: nothing writes a graph (AC-F004-057).
     assert not any(p.endswith("/graph") and m != "GET" for m, p in implemented)
     assert not any("freeze" in p for _m, p in implemented)  # Submit is atomic (AC-F004-026)

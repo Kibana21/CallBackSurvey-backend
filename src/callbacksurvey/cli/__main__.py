@@ -69,6 +69,7 @@ def _register() -> None:
     from callbacksurvey.cli import seed as seed_cli
     from callbacksurvey.cli import source as source_cli
     from callbacksurvey.cli import testdb as testdb_cli
+    from callbacksurvey.cli import workflow as workflow_cli
 
     app.add_typer(db_cli.app, name="db")
     app.add_typer(org_cli.app, name="org")
@@ -77,6 +78,7 @@ def _register() -> None:
     app.add_typer(seed_cli.app, name="seed")
     app.add_typer(source_cli.app, name="source")
     app.add_typer(testdb_cli.app, name="test-db")
+    app.add_typer(workflow_cli.app, name="workflow")
 
 
 def main() -> None:

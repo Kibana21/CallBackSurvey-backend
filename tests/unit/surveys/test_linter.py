@@ -541,8 +541,11 @@ def test_compiled_graph_has_frame_gates_handlers_and_endings_and_is_stable() -> 
             "REFUSED",
             "UNSUPPORTED_LANGUAGE",
             "UNRESPONSIVE",
-            "IDENTITY_UNVERIFIED",
+            "INCOMPLETE",
         }
+        # CP-04 owner decision Q4-3 (2 Jan 2027): a named correction to accepted CP-03 values.
+        assert HANDLER_DISPOSITIONS["human_handoff"] == "INCOMPLETE"
+        assert HANDLER_DISPOSITIONS["max_duration"] == "INCOMPLETE"
         ids = {n.id for n in g.nodes}
         assert all(e.source in ids and e.target in ids for e in g.edges)
         # Nothing in the body can be reached without passing both gates.

@@ -939,7 +939,10 @@ async def test_preview_walks_the_conversation_and_stores_nothing(
     no_good_time = check(
         await preview(REPLACEMENT, {**ANSWERS, "opening.good_time": False}), "previewSurvey"
     )
-    assert no_good_time["ended_at"] == "END_REFUSED"
+    # Owner decision Q4-6 (CP-04 Milestone 1 closure, 2 Jan 2027): an opening answer that ends
+    # the conversation is "not a good time", never a refusal.
+    assert no_good_time["ended_at"] == "NOT_AVAILABLE"
+    assert no_good_time["turns"][-1]["node_id"] == "handler:not_available"
     routed = {**ANSWERS, "replacement.replaced_existing": False}
     body = check(await preview(REPLACEMENT, routed, identity_gate="PASSED"), "previewSurvey")
     assert {

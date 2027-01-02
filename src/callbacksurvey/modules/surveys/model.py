@@ -43,15 +43,18 @@ HANDLERS: tuple[tuple[str, str, str], ...] = (
     ("max_duration", "Maximum duration reached", "TIMEOUT"),
 )
 # Conversation dispositions of state-machines.md §2 for the same handlers (AC-F004-059).
+# Owner decision of 2 Jan 2027 (CP-04 Q4-3, confirmed 2 Jan 2027 with the Milestone 1
+# authorisation): a request for a person and the time limit both end as INCOMPLETE. A handover
+# never indicates failed verification. The separate end reasons are kept by the engine.
 HANDLER_DISPOSITIONS = {
     "wrong_number": "WRONG_PERSON",
     "callback_request": "CALLBACK_REQUESTED",
     "refusal": "REFUSED",
     "opt_out": "REFUSED",
-    "human_handoff": "IDENTITY_UNVERIFIED",
+    "human_handoff": "INCOMPLETE",
     "unsupported_language": "UNSUPPORTED_LANGUAGE",
     "inactivity": "UNRESPONSIVE",
-    "max_duration": "UNRESPONSIVE",
+    "max_duration": "INCOMPLETE",
 }
 
 

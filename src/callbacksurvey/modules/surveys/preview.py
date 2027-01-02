@@ -9,8 +9,6 @@ never shared with the assistant are shown as a marker, never as their value.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from callbacksurvey.modules.conditions import engine
@@ -26,9 +24,20 @@ from callbacksurvey.modules.surveys.model import (
     answer_type,
     as_dict,
 )
+from callbacksurvey.modules.surveys.shared import (
+    answer_ok as _answer_ok,
+)
+from callbacksurvey.modules.surveys.shared import (
+    flagged as _flagged,
+)
+from callbacksurvey.modules.surveys.shared import (
+    format_value as _format,
+)
+from callbacksurvey.modules.surveys.shared import (
+    matches as _matches,
+)
 
 PRIVATE_MARKER = "[checked privately]"
-STATUS_KEYS = ("DECLINED", "UNCLEAR")
 
 
 @dataclass
@@ -90,77 +99,6 @@ def answer_errors(sections: list[Section], sample_answers: dict[str, Any]) -> li
     return out
 
 
-def _answer_ok(step: dict[str, Any], value: Any) -> bool:
-    if isinstance(value, dict):
-        return set(value) == {"status"} and value["status"] in STATUS_KEYS
-    t = step.get("type")
-    options = {o.get("value") for o in step.get("options", []) or [] if isinstance(o, dict)}
-    if t == "YES_NO":
-        return isinstance(value, bool)
-    if t == "SINGLE_CHOICE":
-        return isinstance(value, str) and value in options
-    if t == "MULTI_SELECT":
-        return isinstance(value, list) and all(isinstance(v, str) and v in options for v in value)
-    if t == "NUMBER":
-        if isinstance(value, bool):
-            return False
-        if step.get("number_kind") == "INTEGER":
-            return isinstance(value, int)
-        return _number(value) is not None
-    return isinstance(value, str) and len(value) <= int(step.get("max_length") or 2000)
-
-
-def _number(value: Any) -> Decimal | None:
-    if isinstance(value, bool) or not isinstance(value, int | str):
-        return None
-    try:
-        return Decimal(value)
-    except (InvalidOperation, ValueError):
-        return None
-
-
-def _format(value: Any, t: FactType, formatter: str | None) -> str:
-    if formatter in ("date_long", "date_short") and isinstance(value, str):
-        try:
-            d = (
-                date.fromisoformat(value)
-                if t.kind == "date"
-                else datetime.fromisoformat(value.replace("Z", "+00:00")).date()
-            )
-        except ValueError:
-            return value
-        return (
-            f"{d.day} {d:%B} {d.year}"
-            if formatter == "date_long"
-            else f"{d.day:02d}/{d.month:02d}/{d.year}"
-        )
-    if formatter == "amount":
-        number = _number(value)
-        return f"{number:,.2f}" if number is not None else str(value)
-    if isinstance(value, bool):
-        return "yes" if value else "no"
-    return str(value)
-
-
-def _matches(expected: dict[str, Any], answer: Any, on_file: Any) -> str:
-    """Server-side comparison of a sample answer with the value on file (never revealed)."""
-    if on_file is ABSENT or on_file is None or isinstance(answer, dict) or answer is None:
-        return "NOT_COMPARED"
-    match = expected.get("match")
-    if match == "CASE_INSENSITIVE":
-        return (
-            "MATCHED"
-            if str(answer).strip().casefold() == str(on_file).strip().casefold()
-            else "MISMATCHED"
-        )
-    if match == "NUMERIC_TOLERANCE":
-        a, b, tol = _number(answer), _number(on_file), _number(expected.get("tolerance") or "0")
-        if a is None or b is None or tol is None:
-            return "NOT_COMPARED"
-        return "MATCHED" if abs(a - b) <= tol else "MISMATCHED"
-    return "MATCHED" if str(answer).strip() == str(on_file).strip() else "MISMATCHED"
-
-
 def walk(
     *,
     sections: list[Section],
@@ -180,7 +118,14 @@ def walk(
     out = Walk()
     registry: dict[str, FactType] = dict(program.registry)
     inputs = program_facts.lookup_in(variables)
-    derived = program_facts.evaluate_derived(program.program_document, registry, inputs)
+    # A calculated field that no rule resolved has no value, so a condition on it is UNKNOWN
+    # ("could not be determined"), never FALSE: the same lookup the assignment engine and the
+    # conversation engine use. Correction to accepted CP-03 behaviour, authorised by the owner
+    # on 2 Jan 2027 (CP-04 finding F-1).
+    derived = program_facts.with_derived(
+        inputs,
+        program_facts.evaluate_derived_detail(program.program_document, registry, inputs),
+    )
     ctx = linter.Context(program=program, exposure=exposure, fallbacks=fallbacks)
     expected_facts = linter._expected_facts(sections)
     state: dict[str, Any] = {"gate:disclosure": "PASSED"}
@@ -202,7 +147,7 @@ def walk(
         if fact.startswith("input:"):
             return inputs(fact)
         if fact.startswith("derived:"):
-            return derived.get(fact[len("derived:") :], ABSENT)
+            return derived(fact)
         return state.get(fact, ABSENT)
 
     def holds(condition: Any, sec: Section) -> str:
@@ -417,10 +362,16 @@ def walk(
                 break
             if isinstance(target, dict):
                 nxt, end, jump = _follow(target, sections, sec, keys)
+                # Owner decision Q4-6 (CP-04, 2 Jan 2027): an answer to an opening question that
+                # ends the conversation is unavailability, not a refusal. It ends politely at
+                # the "not a good time" ending, as the conversation engine does.
+                unavailable = end == "END_REFUSED" and sec.kind == "OPENING"
                 edge_to = f"end:{end}" if end else (nxt or "")
+                if unavailable:
+                    edge_to = "handler:not_available"
                 turn["route_taken"] = f"{node}>{edge_to}:ROUTE{taken}"[:200]
                 if end is not None:
-                    ended = end
+                    ended = handle("NOT_AVAILABLE") if unavailable else end
                     break
                 if jump is not None:
                     for later in range(i + 1, len(steps)):
@@ -490,18 +441,6 @@ def _not_asked(sec: Section, state: dict[str, Any], status: str) -> None:
     for step in sec.steps:
         if answer_type(step) is not None:
             state[f"answer_status:{sec.qualified(str(step.get('key')))}"] = status
-
-
-def _flagged(step: dict[str, Any], answer: Any) -> bool:
-    """True when the sample answer is one the author marked as a concern or red flag."""
-    bad = ("CONCERN", "RED_FLAG")
-    if step.get("type") == "YES_NO":
-        return step.get("yes_candidate_flag" if answer is True else "no_candidate_flag") in bad
-    chosen = answer if isinstance(answer, list) else [answer]
-    return any(
-        isinstance(o, dict) and o.get("value") in chosen and o.get("candidate_flag") in bad
-        for o in step.get("options", []) or []
-    )
 
 
 def _follow(

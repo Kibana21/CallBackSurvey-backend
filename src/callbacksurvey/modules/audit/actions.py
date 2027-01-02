@@ -45,6 +45,31 @@ ACTIONS: dict[str, frozenset[str]] = {
     "case.cancelled": frozenset({"case_id", "reason_code", "row_version"}),
     "case.cancel_requested": frozenset({"case_id", "reason_code", "row_version"}),
     "case.context_viewed": frozenset({"case_id", "field_pointers"}),
+    # CP-04 Milestone 1 (cp04-data-model.md §7). Ids, codes and hashes only; turns are recorded
+    # in survey_run_events, not in the audit chain.
+    "conversation.run.started": frozenset(
+        {
+            "run_id",
+            "run_kind",
+            "case_id",
+            "survey_version_id",
+            "program_version_id",
+            "snapshot_hash",
+            "delivery_mode",
+            "requested_delivery_mode",
+        }
+    ),
+    # CP-04 Milestone 2: audited protected reads (cp04-data-model.md §7)
+    "conversation.run.viewed_protected": frozenset({"run_id", "view"}),
+    "conversation.snapshot.exported": frozenset(
+        {"survey_version_id", "program_version_id", "snapshot_hash", "format"}
+    ),
+    "conversation.context.viewed": frozenset(
+        {"run_id", "delivery_mode", "kind", "format", "context_hash"}
+    ),
+    "conversation.run.ended": frozenset(
+        {"run_id", "run_kind", "status", "conversation_disposition", "end_reason"}
+    ),
     # CP-03 (audit-integrity.md §7 CP-03 additions). Ids, codes and hashes only.
     "config.artefact.created": frozenset({"artefact_type", "artefact_id", "code", "market_code"}),
     **{

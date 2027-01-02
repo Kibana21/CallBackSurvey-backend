@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 from dataclasses import dataclass
 from typing import Any
@@ -97,3 +98,26 @@ class Keyring:
         dek = aes_key_unwrap(self._kek, sealed.wrapped_dek)
         aad = self.aad(case_id, program_version_id, schema_hash, sealed.kek_id)
         return AESGCM(dek).decrypt(sealed.nonce, sealed.ciphertext, aad)
+
+    # --- several documents under one data key (CP-04 runs; same primitives as above) ---------
+
+    def new_data_key(self) -> tuple[str, bytes, bytes]:
+        """(KEK id, wrapped data key, data key). The plain key lives only in process memory."""
+        dek = AESGCM.generate_key(bit_length=256)
+        return self._kek_id, aes_key_wrap(self._kek, dek), dek
+
+    def unwrap_data_key(self, kek_id: str, wrapped_dek: bytes) -> bytes:
+        if kek_id != self._kek_id:
+            raise KeyUnavailableError("key-encryption key not available")
+        return aes_key_unwrap(self._kek, wrapped_dek)
+
+
+def seal_with(dek: bytes, document: Any, aad: dict[str, Any]) -> bytes:
+    """AES-256-GCM over the RFC 8785 document under a data key; the 96-bit nonce is prefixed.
+    `aad` binds the ciphertext to the row it belongs to."""
+    nonce = os.urandom(12)
+    return nonce + AESGCM(dek).encrypt(nonce, canonical(document), canonical(aad))
+
+
+def open_with(dek: bytes, blob: bytes, aad: dict[str, Any]) -> Any:
+    return json.loads(AESGCM(dek).decrypt(blob[:12], blob[12:], canonical(aad)))

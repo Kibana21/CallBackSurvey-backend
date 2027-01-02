@@ -16,6 +16,11 @@ from callbacksurvey.core.dbtarget import (
 
 # Deletion order respects foreign keys. Catalogue tables (migration seed) are never touched.
 CLEANUP_TABLES = (
+    # CP-04 Milestone 1 (runs reference cases, versions and each other)
+    "response_revisions",
+    "survey_run_events",
+    "survey_runs",
+    "conversation_workflow_snapshots",
     # CP-03 Milestone 3 (reference cases, assignments and survey versions)
     "assignment_decisions",
     "configuration_version_holds",
@@ -55,6 +60,9 @@ CLEANUP_TABLES = (
 )
 AUDIT_TRIGGER_TABLES = frozenset(
     {
+        "response_revisions",
+        "survey_run_events",
+        "conversation_workflow_snapshots",
         "audit_events",
         "assignment_decisions",
         "configuration_version_holds",
